@@ -11,7 +11,8 @@ use crate::TableKind;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TableRef {
     pub database: String,
-    /// `None` on MySQL, which has no schema level.
+    /// `None` on MySQL and SQLite, which have no schema level. On SQLite the
+    /// database is the attached name, `main` for the connection's file.
     pub schema: Option<String>,
     pub name: String,
 }
@@ -24,7 +25,7 @@ impl TableRef {
                 format!("{}.{}", quote(kind, schema), quote(kind, &self.name))
             }
             (DbKind::Postgres, None) => quote(kind, &self.name),
-            (DbKind::MySql | DbKind::MariaDb, _) => {
+            (DbKind::MySql | DbKind::MariaDb | DbKind::Sqlite, _) => {
                 format!(
                     "{}.{}",
                     quote(kind, &self.database),
@@ -35,11 +36,11 @@ impl TableRef {
     }
 }
 
-/// `name` as a quoted identifier: double quotes for Postgres, backticks for
-/// MySQL, with the quote character itself doubled.
+/// `name` as a quoted identifier: double quotes for Postgres and SQLite,
+/// backticks for MySQL, with the quote character itself doubled.
 pub fn quote(kind: DbKind, name: &str) -> String {
     let q = match kind {
-        DbKind::Postgres => '"',
+        DbKind::Postgres | DbKind::Sqlite => '"',
         DbKind::MySql | DbKind::MariaDb => '`',
     };
     let mut quoted = String::with_capacity(name.len() + 2);
@@ -220,6 +221,12 @@ mod tests {
             name: "products".into(),
         };
         assert_eq!(shop.qualified(DbKind::MySql), "`shop`.`products`");
+        let main = TableRef {
+            database: "main".into(),
+            schema: None,
+            name: "we\"ird".into(),
+        };
+        assert_eq!(main.qualified(DbKind::Sqlite), r#""main"."we""ird""#);
     }
 
     #[test]

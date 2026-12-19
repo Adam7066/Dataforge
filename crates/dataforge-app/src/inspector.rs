@@ -128,16 +128,22 @@ impl Inspector {
                 DescriptionList::horizontal()
                     .columns(1)
                     .label_width(px(LABEL_WIDTH))
-                    .item("主機", format!("{}:{}", config.host, config.port), 1)
-                    .item(
-                        "使用者",
-                        optional(Some(config.username.clone()).filter(|u| !u.is_empty())),
-                        1,
-                    )
-                    .item("預設資料庫", optional(config.database.clone()), 1)
+                    .map(|list| {
+                        if config.kind.is_file() {
+                            return list.item("檔案", config.address(), 1);
+                        }
+                        list.item("主機", config.address(), 1)
+                            .item(
+                                "使用者",
+                                optional(Some(config.username.clone()).filter(|u| !u.is_empty())),
+                                1,
+                            )
+                            .item("預設資料庫", optional(config.database.clone()), 1)
+                    })
                     .item("分組", optional(config.group.clone()), 1)
-                    .item("SSL", ssl, 1)
-                    .item("密碼", password, 1)
+                    .when(!config.kind.is_file(), |list| {
+                        list.item("SSL", ssl, 1).item("密碼", password, 1)
+                    })
                     .item("唯讀", if config.read_only { "是" } else { "否" }, 1)
                     .item(
                         "狀態",

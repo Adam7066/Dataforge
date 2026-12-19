@@ -2,7 +2,7 @@
 
 輕量、快速的原生資料庫管理工具，支援 macOS、Windows 與 Linux。以 Rust 和 [GPUI Kit](https://gpui-kit.com/) 開發。
 
-支援 **MySQL 5.7+**、**MariaDB 10.6+**、**PostgreSQL 12+**。
+支援 **MySQL 5.7+**、**MariaDB 10.6+**、**PostgreSQL 12+**、**SQLite**。
 
 ![Dataforge 主畫面：左欄連線與物件樹、中間資料表內容、右欄 DDL](.github/screenshot.png)
 

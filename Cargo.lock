@@ -1553,6 +1553,7 @@ dependencies = [
  "dataforge-core",
  "futures-util",
  "mysql_async",
+ "rusqlite",
  "rustls",
  "thiserror 2.0.21",
  "tokio",

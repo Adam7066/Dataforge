@@ -7,22 +7,31 @@ use uuid::Uuid;
 /// The database engine a connection talks to.
 ///
 /// MariaDB speaks the MySQL protocol and SQL dialect, so it shares MySQL's
-/// driver; it is its own kind so the user can pick it by name.
+/// driver; it is its own kind so the user can pick it by name. SQLite has
+/// no server: a connection is a database file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DbKind {
     MySql,
     MariaDb,
     Postgres,
+    Sqlite,
 }
 
 impl DbKind {
-    pub const ALL: [DbKind; 3] = [DbKind::MySql, DbKind::MariaDb, DbKind::Postgres];
+    pub const ALL: [DbKind; 4] = [
+        DbKind::MySql,
+        DbKind::MariaDb,
+        DbKind::Postgres,
+        DbKind::Sqlite,
+    ];
 
-    /// The port the engine listens on unless the connection says otherwise.
+    /// The port the engine listens on unless the connection says otherwise;
+    /// 0 for SQLite, which listens on none.
     pub fn default_port(self) -> u16 {
         match self {
             DbKind::MySql | DbKind::MariaDb => 3306,
             DbKind::Postgres => 5432,
+            DbKind::Sqlite => 0,
         }
     }
 
@@ -31,7 +40,14 @@ impl DbKind {
             DbKind::MySql => "MySQL",
             DbKind::MariaDb => "MariaDB",
             DbKind::Postgres => "PostgreSQL",
+            DbKind::Sqlite => "SQLite",
         }
+    }
+
+    /// Whether a connection is a local file rather than a server, so it has
+    /// no host, port, user, password, or SSL.
+    pub fn is_file(self) -> bool {
+        self == DbKind::Sqlite
     }
 
     /// Whether the engine speaks the MySQL protocol and dialect.
@@ -154,6 +170,7 @@ pub struct ConnectionConfig {
     pub id: ConnectionId,
     pub name: String,
     pub kind: DbKind,
+    /// The server's host name, or for SQLite the path of the database file.
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -175,7 +192,11 @@ impl ConnectionConfig {
             id: ConnectionId::new(),
             name: String::new(),
             kind,
-            host: "localhost".into(),
+            host: if kind.is_file() {
+                String::new()
+            } else {
+                "localhost".into()
+            },
             port: kind.default_port(),
             username: String::new(),
             password_mode: PasswordMode::default(),
@@ -184,6 +205,15 @@ impl ConnectionConfig {
             group: None,
             color: ConnectionColor::default(),
             read_only: false,
+        }
+    }
+
+    /// Where the connection goes: `host:port`, or the file for SQLite.
+    pub fn address(&self) -> String {
+        if self.kind.is_file() {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
         }
     }
 
@@ -206,6 +236,16 @@ mod tests {
         assert_eq!(DbKind::MySql.default_port(), 3306);
         assert_eq!(DbKind::MariaDb.default_port(), 3306);
         assert_eq!(DbKind::Postgres.default_port(), 5432);
+    }
+
+    #[test]
+    fn a_sqlite_connection_is_its_file() {
+        let mut config = ConnectionConfig::new(DbKind::Sqlite);
+        assert_eq!(config.host, "");
+        config.host = "/data/app.db".into();
+        assert_eq!(config.address(), "/data/app.db");
+        let server = ConnectionConfig::new(DbKind::Postgres);
+        assert_eq!(server.address(), "localhost:5432");
     }
 
     #[test]

@@ -411,6 +411,7 @@ impl QueryView {
         match (&config.database, config.kind) {
             (Some(db), _) => Some(db.clone().into()),
             (None, DbKind::Postgres) => Some("postgres".into()),
+            (None, DbKind::Sqlite) => Some("main".into()),
             (None, DbKind::MySql | DbKind::MariaDb) => None,
         }
     }

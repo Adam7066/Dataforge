@@ -3,7 +3,7 @@
 //! A session is an open connection to one saved connection's server. Clone it
 //! freely: clones share the same connections. Postgres keeps one client per
 //! database (a Postgres connection is bound to one database); MySQL keeps a
-//! small pool.
+//! small pool; SQLite keeps one read-only connection to the file.
 //!
 //! Everything here is async on tokio: call it from the app's I/O runtime,
 //! never from the UI thread.
@@ -13,6 +13,7 @@ mod mysql;
 mod postgres;
 mod query;
 pub mod sql;
+mod sqlite;
 mod tls;
 
 pub use model::{
@@ -47,6 +48,8 @@ pub enum DriverError {
     Postgres(String),
     #[error("{0}")]
     MySql(String),
+    #[error("{0}")]
+    Sqlite(String),
 }
 
 impl From<tokio_postgres::Error> for DriverError {
@@ -130,6 +133,7 @@ pub fn is_system_namespace(kind: DbKind, name: &str) -> bool {
             "information_schema" | "mysql" | "performance_schema" | "sys"
         ),
         DbKind::Postgres => name == "information_schema" || name.starts_with("pg_"),
+        DbKind::Sqlite => false,
     }
 }
 
@@ -145,6 +149,7 @@ fn user_first(kind: DbKind, mut names: Vec<String>) -> Vec<String> {
 enum Backend {
     Postgres(postgres::Session),
     MySql(mysql::Session),
+    Sqlite(sqlite::Session),
 }
 
 /// An open connection to a server. See the module docs.
@@ -173,6 +178,11 @@ impl Session {
                     let version = session.server_version().await?;
                     (Backend::MySql(session), version)
                 }
+                DbKind::Sqlite => {
+                    let session = sqlite::Session::connect(config).await?;
+                    let version = session.server_version();
+                    (Backend::Sqlite(session), version)
+                }
             })
         };
         let (backend, version) = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
@@ -200,6 +210,7 @@ impl Session {
             match &*self.backend {
                 Backend::Postgres(session) => session.ping().await,
                 Backend::MySql(session) => session.ping().await,
+                Backend::Sqlite(session) => session.ping().await,
             }
         })
         .await
@@ -211,19 +222,21 @@ impl Session {
             match &*self.backend {
                 Backend::Postgres(session) => session.list_databases().await,
                 Backend::MySql(session) => session.list_databases().await,
+                Backend::Sqlite(session) => session.list_databases().await,
             }
         })
         .await?;
         Ok(user_first(self.kind(), names))
     }
 
-    /// Schemas in `database`, the user's own before the system ones. MySQL has
-    /// no level between database and table, so it returns none.
+    /// Schemas in `database`, the user's own before the system ones. MySQL
+    /// and SQLite have no level between database and table, so they return
+    /// none.
     pub async fn list_schemas(&self, database: &str) -> Result<Vec<String>, DriverError> {
         let names = metadata(async {
             match &*self.backend {
                 Backend::Postgres(session) => session.list_schemas(database).await,
-                Backend::MySql(_) => Ok(Vec::new()),
+                Backend::MySql(_) | Backend::Sqlite(_) => Ok(Vec::new()),
             }
         })
         .await?;
@@ -245,6 +258,7 @@ impl Session {
                         .await
                 }
                 Backend::MySql(session) => session.list_tables(database).await,
+                Backend::Sqlite(session) => session.list_tables(database).await,
             }
         })
         .await
@@ -260,6 +274,7 @@ impl Session {
             match &*self.backend {
                 Backend::Postgres(session) => session.fetch_table(table, options).await,
                 Backend::MySql(session) => session.fetch_table(table, options).await,
+                Backend::Sqlite(session) => session.fetch_table(table, options).await,
             }
         })
         .await
@@ -275,6 +290,7 @@ impl Session {
             match &*self.backend {
                 Backend::Postgres(session) => session.count_rows(table, filter).await,
                 Backend::MySql(session) => session.count_rows(table, filter).await,
+                Backend::Sqlite(session) => session.count_rows(table, filter).await,
             }
         })
         .await
@@ -286,18 +302,21 @@ impl Session {
             match &*self.backend {
                 Backend::Postgres(session) => session.table_structure(table).await,
                 Backend::MySql(session) => session.table_structure(table).await,
+                Backend::Sqlite(session) => session.table_structure(table).await,
             }
         })
         .await
     }
 
-    /// The statement that creates `table`. MySQL prints its own; for
-    /// Postgres it is rebuilt from the catalog.
+    /// The statement that creates `table`. MySQL prints its own and SQLite
+    /// keeps the one it was created with; for Postgres it is rebuilt from
+    /// the catalog.
     pub async fn table_ddl(&self, table: &TableRef) -> Result<String, DriverError> {
         metadata(async {
             match &*self.backend {
                 Backend::Postgres(session) => session.table_ddl(table).await,
                 Backend::MySql(session) => session.table_ddl(table).await,
+                Backend::Sqlite(session) => session.table_ddl(table).await,
             }
         })
         .await
@@ -318,6 +337,7 @@ impl Session {
             Backend::MySql(session) => {
                 QueryBackend::MySql(session.open_query(database, read_only).await?)
             }
+            Backend::Sqlite(session) => QueryBackend::Sqlite(session.open_query(read_only).await?),
         };
         Ok(QueryConnection { backend })
     }
@@ -328,6 +348,7 @@ impl Session {
             match backend {
                 Backend::Postgres(session) => session.close(),
                 Backend::MySql(session) => session.close().await,
+                Backend::Sqlite(session) => drop(session),
             }
         }
     }
@@ -336,6 +357,7 @@ impl Session {
 enum QueryBackend {
     Postgres(postgres::QueryClient),
     MySql(mysql::QueryConn),
+    Sqlite(sqlite::QueryConn),
 }
 
 /// A query tab's own connection; see [`Session::open_query`]. Statements run
@@ -357,6 +379,7 @@ impl QueryConnection {
         match &self.backend {
             QueryBackend::Postgres(client) => client.run(sql, limit, events).await,
             QueryBackend::MySql(conn) => conn.run(sql, limit, events).await,
+            QueryBackend::Sqlite(conn) => conn.run(sql, limit, events).await,
         }
     }
 
@@ -368,6 +391,7 @@ impl QueryConnection {
                 let (id, admin) = conn.killer();
                 CancelTarget::MySql(id, admin)
             }
+            QueryBackend::Sqlite(conn) => CancelTarget::Sqlite(conn.interrupt_handle()),
         })
     }
 }
@@ -376,6 +400,7 @@ impl QueryConnection {
 enum CancelTarget {
     Postgres(tokio_postgres::CancelToken),
     MySql(u32, mysql_async::Pool),
+    Sqlite(Arc<rusqlite::InterruptHandle>),
 }
 
 /// Stops the statement a [`QueryConnection`] is running. The statement then
@@ -390,6 +415,10 @@ impl Canceller {
             match &self.0 {
                 CancelTarget::Postgres(token) => postgres::cancel(token).await,
                 CancelTarget::MySql(id, admin) => mysql::kill(*id, admin).await,
+                CancelTarget::Sqlite(handle) => {
+                    handle.interrupt();
+                    Ok(())
+                }
             }
         })
         .await

@@ -12,6 +12,8 @@ tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
 rustls.workspace = true
 mysql_async.workspace = true
+# Column origins tell a query tab which table its rows come from.
+rusqlite = { workspace = true, features = ["column_decltype", "column_metadata"] }
 thiserror.workspace = true
 futures-util.workspace = true
 

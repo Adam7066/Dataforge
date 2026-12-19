@@ -746,6 +746,10 @@ impl Navigator {
         self.catalog
             .update(cx, |catalog, cx| catalog.begin_connect(id, cx));
 
+        if config.kind.is_file() {
+            self.connect(config, None, window, cx);
+            return;
+        }
         match config.password_mode {
             PasswordMode::AskEveryTime => self.ask_password(config, false, window, cx),
             PasswordMode::Keyring => {
@@ -753,7 +757,7 @@ impl Navigator {
                 cx.spawn_in(window, async move |this, cx| {
                     let stored = stored.await;
                     this.update_in(cx, |this, window, cx| match stored {
-                        Ok(Some(password)) => this.connect(config, password, window, cx),
+                        Ok(Some(password)) => this.connect(config, Some(password), window, cx),
                         Ok(None) => this.ask_password(config, true, window, cx),
                         Err(err) => {
                             tracing::warn!("reading password for {id}: {err}");
@@ -767,18 +771,19 @@ impl Navigator {
         }
     }
 
-    /// Connect with a stored password, reporting a failure in a notification
-    /// as well as in the tree, where the row has too little room for it.
+    /// Connect with a stored password (none for a SQLite file), reporting a
+    /// failure in a notification as well as in the tree, where the row has
+    /// too little room for it.
     fn connect(
         &mut self,
         config: ConnectionConfig,
-        password: String,
+        password: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let attempt = self.catalog.update(cx, |catalog, cx| {
-            catalog.connect(config.id, Some(password), cx)
-        });
+        let attempt = self
+            .catalog
+            .update(cx, |catalog, cx| catalog.connect(config.id, password, cx));
         cx.spawn_in(window, async move |_, cx| {
             if let Err(err) = attempt.await {
                 cx.update(|window, cx| {

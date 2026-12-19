@@ -266,7 +266,7 @@ impl Catalog {
                                 .map(Into::into)
                                 .collect(),
                         ),
-                        DbKind::MySql | DbKind::MariaDb => {
+                        DbKind::MySql | DbKind::MariaDb | DbKind::Sqlite => {
                             Children::Tables(session.list_tables(db, None).await?)
                         }
                     },

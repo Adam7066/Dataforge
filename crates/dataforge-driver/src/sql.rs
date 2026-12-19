@@ -3,9 +3,10 @@
 //!
 //! The lexer knows each dialect's strings, quoted identifiers, and comments
 //! (Postgres dollar quotes and nested block comments, MySQL backticks, `#`
-//! comments, and backslash escapes), so a `;` inside any of them does not end
+//! comments, and backslash escapes, SQLite `[bracketed]` names), so a `;`
+//! inside any of them does not end
 //! a statement. `BEGIN … END` blocks (MySQL routines and triggers, Postgres
-//! `BEGIN ATOMIC`) are kept whole as well.
+//! `BEGIN ATOMIC`, SQLite triggers) are kept whole as well.
 //!
 //! MySQL scripts may also change the terminator with the mysql client's
 //! `DELIMITER` command, as dumps of routines and triggers do. The command
@@ -96,7 +97,7 @@ fn lex_with(sql: &str, kind: DbKind, commands: bool) -> Vec<Token> {
                 }
             }
             b'-' if next == Some(b'-')
-                && (kind == DbKind::Postgres
+                && (!kind.is_mysql_family()
                     || bytes.get(i + 2).is_none_or(|c| c.is_ascii_whitespace())) =>
             {
                 i = skip_line(bytes, i);
@@ -124,6 +125,7 @@ fn lex_with(sql: &str, kind: DbKind, commands: bool) -> Vec<Token> {
                 // Postgres reads backslashes only in E'' strings.
                 let escapes = match kind {
                     DbKind::MySql | DbKind::MariaDb => true,
+                    DbKind::Sqlite => false,
                     DbKind::Postgres => {
                         i > 0
                             && matches!(bytes[i - 1], b'e' | b'E')
@@ -137,8 +139,12 @@ fn lex_with(sql: &str, kind: DbKind, commands: bool) -> Vec<Token> {
                 i = skip_quoted(bytes, i, b'"', kind.is_mysql_family());
                 push(&mut tokens, Kind::Other, start..i);
             }
-            b'`' if kind.is_mysql_family() => {
+            b'`' if kind != DbKind::Postgres => {
                 i = skip_quoted(bytes, i, b'`', false);
+                push(&mut tokens, Kind::Other, start..i);
+            }
+            b'[' if kind == DbKind::Sqlite => {
+                i = sql[i..].find(']').map_or(len, |at| i + at + 1);
                 push(&mut tokens, Kind::Other, start..i);
             }
             b'$' if kind == DbKind::Postgres && (i == 0 || !is_word_byte(bytes[i - 1])) => {
@@ -362,6 +368,9 @@ fn opens_block(next: Option<&str>) -> bool {
             "ISOLATION",
             "READ",
             "DEFERRABLE",
+            "DEFERRED",
+            "IMMEDIATE",
+            "EXCLUSIVE",
             "NOT",
         ]
         .iter()
@@ -442,10 +451,47 @@ fn verb(top: &[String]) -> Option<&str> {
 /// block control (`BEGIN NOT ATOMIC`, `IF … THEN`, a label) rather than
 /// what the statement does.
 const STATEMENT_VERBS: &[&str] = &[
-    "SELECT", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE", "DROP", "ALTER",
-    "TRUNCATE", "CREATE", "RENAME", "GRANT", "REVOKE", "CALL", "SET", "SHOW", "EXPLAIN",
-    "DESCRIBE", "DESC", "USE", "VALUES", "TABLE", "LOCK", "UNLOCK", "COMMIT", "ROLLBACK", "START",
-    "DECLARE", "LOAD", "COPY", "VACUUM", "ANALYZE", "REINDEX", "CLUSTER", "COMMENT",
+    "SELECT",
+    "WITH",
+    "INSERT",
+    "REPLACE",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "DROP",
+    "ALTER",
+    "TRUNCATE",
+    "CREATE",
+    "RENAME",
+    "GRANT",
+    "REVOKE",
+    "CALL",
+    "SET",
+    "SHOW",
+    "EXPLAIN",
+    "DESCRIBE",
+    "DESC",
+    "USE",
+    "VALUES",
+    "TABLE",
+    "LOCK",
+    "UNLOCK",
+    "COMMIT",
+    "ROLLBACK",
+    "START",
+    "DECLARE",
+    "LOAD",
+    "COPY",
+    "VACUUM",
+    "ANALYZE",
+    "REINDEX",
+    "CLUSTER",
+    "COMMENT",
+    "PRAGMA",
+    "ATTACH",
+    "DETACH",
+    "SAVEPOINT",
+    "RELEASE",
 ];
 
 /// What makes `sql` dangerous, if anything. A piece cut from a script can
@@ -557,6 +603,25 @@ mod tests {
         assert_eq!(
             texts(my, DbKind::MySql),
             ["SELECT 'a\\';b'", "SELECT `c;d`"]
+        );
+    }
+
+    #[test]
+    fn sqlite_names_strings_and_triggers() {
+        let sql = "SELECT [a;b], `c;d`, 'e\\', 'f;g' FROM t--x;y\n;\n\
+                   CREATE TRIGGER tr AFTER INSERT ON t BEGIN \
+                   UPDATE n SET c = c + 1; DELETE FROM q; END;\n\
+                   BEGIN IMMEDIATE; SELECT 1; END;";
+        assert_eq!(
+            texts(sql, DbKind::Sqlite),
+            [
+                "SELECT [a;b], `c;d`, 'e\\', 'f;g' FROM t",
+                "CREATE TRIGGER tr AFTER INSERT ON t BEGIN \
+                 UPDATE n SET c = c + 1; DELETE FROM q; END",
+                "BEGIN IMMEDIATE",
+                "SELECT 1",
+                "END",
+            ]
         );
     }
 
@@ -729,6 +794,7 @@ mod tests {
             DbKind::MySql
         ));
         assert!(is_read_only("USE shop", DbKind::MySql));
+        assert!(!is_read_only("PRAGMA user_version = 1", DbKind::Sqlite));
     }
 
     #[test]

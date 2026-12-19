@@ -40,11 +40,12 @@ struct FieldErrors {
     name: Option<&'static str>,
     host: Option<&'static str>,
     port: Option<&'static str>,
+    file: Option<&'static str>,
 }
 
 impl FieldErrors {
     fn is_empty(&self) -> bool {
-        self.name.is_none() && self.host.is_none() && self.port.is_none()
+        self.name.is_none() && self.host.is_none() && self.port.is_none() && self.file.is_none()
     }
 }
 
@@ -61,6 +62,9 @@ pub struct ConnectionForm {
     name: Entity<InputState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
+    /// The database file, for SQLite. Kept apart from the host so switching
+    /// the type back and forth loses neither.
+    file: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
     database: Entity<InputState>,
@@ -190,10 +194,18 @@ impl ConnectionForm {
             .map(|c| ColorChoice::new(*c, cx))
             .collect();
 
+        let (host, port, file) = if base.kind.is_file() {
+            let server = ConnectionConfig::new(DbKind::MySql);
+            (server.host, server.port, base.host.clone())
+        } else {
+            (base.host.clone(), base.port, String::new())
+        };
+
         Self {
             name: input(&base.name, "例如 prod-mysql", window, cx),
-            host: input(&base.host, "主機名稱或 IP", window, cx),
-            port: input(&base.port.to_string(), "", window, cx),
+            host: input(&host, "主機名稱或 IP", window, cx),
+            port: input(&port.to_string(), "", window, cx),
+            file: input(&file, "例如 /home/me/app.db", window, cx),
             username: input(&base.username, "", window, cx),
             password: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -229,19 +241,69 @@ impl ConnectionForm {
             return;
         }
         // Follow the engine's default port unless the user typed their own.
+        // SQLite has none, so the port field keeps the last server's.
         let port = self.port.read(cx).value();
-        if port.trim() == self.kind.default_port().to_string() || port.trim().is_empty() {
+        let server = |kind: DbKind| (!kind.is_file()).then(|| kind.default_port().to_string());
+        if !kind.is_file()
+            && (server(self.kind).as_deref() == Some(port.trim()) || port.trim().is_empty())
+        {
             let default = kind.default_port().to_string();
             self.port
                 .update(cx, |port, cx| port.set_value(default, window, cx));
         }
         self.kind = kind;
+        self.errors = FieldErrors::default();
         self.test = TestStatus::Idle;
         cx.notify();
     }
 
+    /// Pick the database file with the system's file dialog.
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("選擇".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(err)) => {
+                    tracing::warn!("opening the file dialog: {err}");
+                    None
+                }
+            };
+            let Some(path) = path else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                // An unnamed connection takes the file's name, e.g. `app` for
+                // `app.db`.
+                if this.name.read(cx).value().trim().is_empty()
+                    && let Some(stem) = path.file_stem()
+                {
+                    let stem = stem.to_string_lossy().into_owned();
+                    this.name
+                        .update(cx, |name, cx| name.set_value(stem, window, cx));
+                }
+                let path = path.to_string_lossy().into_owned();
+                this.file
+                    .update(cx, |file, cx| file.set_value(path, window, cx));
+                this.errors.file = None;
+                this.test = TestStatus::Idle;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The connection described by the form, or the reasons it is not valid.
     fn config(&self, cx: &App) -> Result<ConnectionConfig, FieldErrors> {
+        if self.kind.is_file() {
+            return self.file_config(cx);
+        }
         let mut errors = FieldErrors::default();
         let name = non_empty(self.name.read(cx).value());
         let host = non_empty(self.host.read(cx).value());
@@ -287,7 +349,48 @@ impl ConnectionForm {
         })
     }
 
+    /// A SQLite connection: a file, and none of a server's settings.
+    fn file_config(&self, cx: &App) -> Result<ConnectionConfig, FieldErrors> {
+        let mut errors = FieldErrors::default();
+        let name = non_empty(self.name.read(cx).value());
+        let file = non_empty(self.file.read(cx).value());
+        if name.is_none() {
+            errors.name = Some("請輸入名稱");
+        }
+        if file.is_none() {
+            errors.file = Some("請選擇資料庫檔案");
+        }
+        let (Some(name), Some(file)) = (name, file) else {
+            return Err(errors);
+        };
+        let color = self
+            .color
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or_default();
+        Ok(ConnectionConfig {
+            name,
+            kind: self.kind,
+            host: file,
+            port: 0,
+            username: String::new(),
+            // Saving with this mode also removes a password left in the
+            // keyring from when the connection was a server.
+            password_mode: PasswordMode::AskEveryTime,
+            database: None,
+            ssl_mode: SslMode::default(),
+            group: non_empty(self.group.read(cx).value()),
+            color,
+            read_only: self.read_only,
+            ..self.base.clone()
+        })
+    }
+
     fn typed_password(&self, cx: &App) -> Option<String> {
+        if self.kind.is_file() {
+            return None;
+        }
         let value = self.password.read(cx).value();
         (!value.is_empty()).then(|| value.to_string())
     }
@@ -301,6 +404,9 @@ impl ConnectionForm {
     ) -> Task<Result<Option<String>, String>> {
         if let Some(typed) = self.typed_password(cx) {
             return Task::ready(Ok(Some(typed)));
+        }
+        if config.kind.is_file() {
+            return Task::ready(Ok(None));
         }
         match self.password_source {
             Some(source) if config.password_mode == PasswordMode::Keyring => {
@@ -333,8 +439,10 @@ impl ConnectionForm {
             return;
         };
         let password = self.resolve_password(&config, cx);
+        let file = config.kind.is_file();
         // Nothing typed, and the keyring was expected to supply it.
         let expects_stored = self.typed_password(cx).is_none()
+            && !config.kind.is_file()
             && self.password_source.is_some()
             && config.password_mode == PasswordMode::Keyring;
         self.test = TestStatus::Testing;
@@ -365,6 +473,9 @@ impl ConnectionForm {
                 dataforge_driver::test_connection(&config, password.as_deref()).await
             });
             let status = match attempt.await {
+                Ok(Ok(info)) if file => {
+                    TestStatus::Succeeded(format!("開啟成功 · SQLite {}", info.version).into())
+                }
                 Ok(Ok(info)) => {
                     TestStatus::Succeeded(format!("連線成功 · 伺服器版本 {}", info.version).into())
                 }
@@ -453,6 +564,7 @@ impl Render for ConnectionForm {
             PasswordMode::Keyring => 0,
             PasswordMode::AskEveryTime => 1,
         });
+        let file = self.kind.is_file();
 
         v_flex()
             .gap_3()
@@ -477,69 +589,101 @@ impl Render for ConnectionForm {
                             .when_some(self.errors.name, |field, err| field.error(err))
                             .child(Input::new(&self.name).id("connection-name")),
                     )
-                    .child(
-                        Field::new()
-                            .label("主機")
-                            .required(true)
-                            .when_some(self.errors.host, |field, err| field.error(err))
-                            .child(Input::new(&self.host).id("connection-host")),
-                    )
-                    .child(
-                        Field::new()
-                            .label("連接埠")
-                            .required(true)
-                            .when_some(self.errors.port, |field, err| field.error(err))
-                            .child(Input::new(&self.port).id("connection-port")),
-                    )
-                    .child(
-                        Field::new()
-                            .label("使用者")
-                            .child(Input::new(&self.username).id("connection-username")),
-                    )
-                    .child(
-                        Field::new().label("密碼").child(
-                            Input::new(&self.password)
-                                .id("connection-password")
-                                .mask_toggle(),
-                        ),
-                    )
-                    .child(
-                        Field::new().label("密碼保存").col_span(2).child(
-                            RadioGroup::horizontal("password-mode")
-                                .children(["存在系統鑰匙圈", "每次連線時詢問"])
-                                .selected_index(password_index)
-                                .on_change(cx.listener(|this, ix: &usize, _, cx| {
-                                    this.password_mode = if *ix == 0 {
-                                        PasswordMode::Keyring
-                                    } else {
-                                        PasswordMode::AskEveryTime
-                                    };
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(
-                        Field::new()
-                            .label("預設資料庫")
-                            .child(Input::new(&self.database).id("connection-database")),
-                    )
-                    .child(
-                        Field::new()
-                            .label("分組")
-                            .child(Input::new(&self.group).id("connection-group")),
-                    )
-                    .child(
-                        Field::new().label("SSL").col_span(2).child(
-                            RadioGroup::horizontal("ssl-mode")
-                                .children(SslMode::ALL.map(ssl_label))
-                                .selected_index(ssl_index)
-                                .on_change(cx.listener(|this, ix: &usize, _, cx| {
-                                    this.ssl_mode = SslMode::ALL[*ix];
-                                    this.test = TestStatus::Idle;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
+                    .when(file, |form| {
+                        form.child(
+                            Field::new()
+                                .label("資料庫檔案")
+                                .required(true)
+                                .col_span(2)
+                                .when_some(self.errors.file, |field, err| field.error(err))
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Input::new(&self.file).id("connection-file").flex_1(),
+                                        )
+                                        .child(
+                                            Button::new("browse-file")
+                                                .outline()
+                                                .label("瀏覽…")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.browse(window, cx)
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Field::new()
+                                .label("分組")
+                                .col_span(2)
+                                .child(Input::new(&self.group).id("connection-group")),
+                        )
+                    })
+                    .when(!file, |form| {
+                        form.child(
+                            Field::new()
+                                .label("主機")
+                                .required(true)
+                                .when_some(self.errors.host, |field, err| field.error(err))
+                                .child(Input::new(&self.host).id("connection-host")),
+                        )
+                        .child(
+                            Field::new()
+                                .label("連接埠")
+                                .required(true)
+                                .when_some(self.errors.port, |field, err| field.error(err))
+                                .child(Input::new(&self.port).id("connection-port")),
+                        )
+                        .child(
+                            Field::new()
+                                .label("使用者")
+                                .child(Input::new(&self.username).id("connection-username")),
+                        )
+                        .child(
+                            Field::new().label("密碼").child(
+                                Input::new(&self.password)
+                                    .id("connection-password")
+                                    .mask_toggle(),
+                            ),
+                        )
+                        .child(
+                            Field::new().label("密碼保存").col_span(2).child(
+                                RadioGroup::horizontal("password-mode")
+                                    .children(["存在系統鑰匙圈", "每次連線時詢問"])
+                                    .selected_index(password_index)
+                                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                                        this.password_mode = if *ix == 0 {
+                                            PasswordMode::Keyring
+                                        } else {
+                                            PasswordMode::AskEveryTime
+                                        };
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                        .child(
+                            Field::new()
+                                .label("預設資料庫")
+                                .child(Input::new(&self.database).id("connection-database")),
+                        )
+                        .child(
+                            Field::new()
+                                .label("分組")
+                                .child(Input::new(&self.group).id("connection-group")),
+                        )
+                        .child(
+                            Field::new().label("SSL").col_span(2).child(
+                                RadioGroup::horizontal("ssl-mode")
+                                    .children(SslMode::ALL.map(ssl_label))
+                                    .selected_index(ssl_index)
+                                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                                        this.ssl_mode = SslMode::ALL[*ix];
+                                        this.test = TestStatus::Idle;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
                     .child(
                         Field::new()
                             .label("標籤顏色")
