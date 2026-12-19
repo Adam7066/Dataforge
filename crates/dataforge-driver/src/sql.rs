@@ -438,11 +438,33 @@ fn verb(top: &[String]) -> Option<&str> {
     Some(first)
 }
 
-/// What makes the single statement `sql` dangerous, if anything.
+/// Words that start a statement. Anything before the first of them is
+/// block control (`BEGIN NOT ATOMIC`, `IF … THEN`, a label) rather than
+/// what the statement does.
+const STATEMENT_VERBS: &[&str] = &[
+    "SELECT", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE", "DROP", "ALTER",
+    "TRUNCATE", "CREATE", "RENAME", "GRANT", "REVOKE", "CALL", "SET", "SHOW", "EXPLAIN",
+    "DESCRIBE", "DESC", "USE", "VALUES", "TABLE", "LOCK", "UNLOCK", "COMMIT", "ROLLBACK", "START",
+    "DECLARE", "LOAD", "COPY", "VACUUM", "ANALYZE", "REINDEX", "CLUSTER", "COMMENT",
+];
+
+/// What makes `sql` dangerous, if anything. A piece cut from a script can
+/// still hold several statements (a `BEGIN … END` block, or text between
+/// custom `DELIMITER`s), so each is looked at.
 pub fn risk(sql: &str, kind: DbKind) -> Option<Risk> {
-    let tokens = lex_statement(sql, kind);
-    let top = top_words(sql, &tokens);
-    match verb(&top)? {
+    lex_statement(sql, kind)
+        .split(|token| token.kind == Kind::Semicolon)
+        .find_map(|tokens| statement_risk(sql, tokens))
+}
+
+/// What makes the one statement in `tokens` dangerous, if anything.
+fn statement_risk(sql: &str, tokens: &[Token]) -> Option<Risk> {
+    let top = top_words(sql, tokens);
+    let start = top
+        .iter()
+        .position(|word| STATEMENT_VERBS.contains(&word.as_str()))?;
+    let top = &top[start..];
+    match verb(top)? {
         "UPDATE" | "DELETE" if !top.iter().any(|w| w == "WHERE") => Some(Risk::NoWhere),
         "DROP" => Some(Risk::Drop),
         "ALTER" if top.iter().any(|w| w == "DROP") => Some(Risk::Drop),
@@ -634,6 +656,45 @@ mod tests {
         assert_eq!(risk("ALTER TABLE t ADD COLUMN c int", pg), None);
         assert_eq!(risk("TRUNCATE t", pg), Some(Risk::Truncate));
         assert_eq!(risk("SELECT * FROM t", pg), None);
+        assert_eq!(risk("SELECT * FROM t FOR UPDATE", pg), None);
+        assert_eq!(
+            risk(
+                "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1",
+                pg
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn every_statement_in_a_piece_is_checked() {
+        let my = DbKind::MySql;
+        let maria = DbKind::MariaDb;
+        // Text between custom delimiters is one piece.
+        assert_eq!(risk("SELECT 1; DROP TABLE t", my), Some(Risk::Drop));
+        // An anonymous block runs at once.
+        assert_eq!(
+            risk("BEGIN NOT ATOMIC SELECT 1; DELETE FROM t; END", maria),
+            Some(Risk::NoWhere)
+        );
+        assert_eq!(
+            risk("lbl: BEGIN IF done THEN TRUNCATE t; END IF; END", maria),
+            Some(Risk::Truncate)
+        );
+        assert_eq!(
+            risk(
+                "BEGIN NOT ATOMIC DECLARE n INT; DELETE FROM t WHERE id = n; END",
+                maria
+            ),
+            None
+        );
+        assert_eq!(
+            risk(
+                "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1; SELECT 1",
+                my
+            ),
+            None
+        );
     }
 
     #[test]
@@ -676,5 +737,6 @@ mod tests {
         // terminators; the checks read them as words.
         let sql = "SELECT 1;\nDELIMITER DROP\nDROP TABLE t";
         assert!(!is_read_only(sql, DbKind::MySql));
+        assert_eq!(risk(sql, DbKind::MySql), Some(Risk::Drop));
     }
 }

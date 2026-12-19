@@ -368,3 +368,104 @@ async fn shows_data_and_structure(kind: DbKind, port: u16) {
     );
     session.close().await;
 }
+
+/// Run `sql` on a query connection of its own, failing the test on error.
+async fn execute(session: &Session, database: &str, sql: &str) {
+    let conn = session.open_query(Some(database), false).await.unwrap();
+    let (events, _received) = tokio::sync::mpsc::unbounded_channel();
+    conn.run(sql, 10, &events).await.expect(sql);
+}
+
+#[tokio::test]
+async fn a_postgres_filter_cannot_write() {
+    if !enabled() {
+        return;
+    }
+    let session = session(DbKind::Postgres, 5432).await;
+    let users = pg_table("public", "users");
+    let bump = "nextval(pg_get_serial_sequence('public.users', 'id')) > 0".to_owned();
+    let error = session
+        .fetch_table(
+            &users,
+            &FetchOptions {
+                filter: Some(bump.clone()),
+                ..FetchOptions::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("read-only"), "{error}");
+    let error = session
+        .count_rows(&users, Some(&bump))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("read-only"), "{error}");
+
+    // The shared client is left as it was: reading still works, and outside
+    // a table page the session is not read-only.
+    let page = session
+        .fetch_table(
+            &users,
+            &FetchOptions {
+                limit: 1,
+                filter: Some("current_setting('transaction_read_only') = 'on'".into()),
+                ..FetchOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(session.count_rows(&users, None).await.unwrap(), 50_001);
+    let ddl = session.table_ddl(&users).await.unwrap();
+    assert!(ddl.contains("CREATE TABLE"));
+}
+
+#[tokio::test]
+async fn a_mariadb_filter_cannot_write() {
+    if !enabled() {
+        return;
+    }
+    // MariaDB leaves binary logging off, so a plain user may create a
+    // function that writes.
+    let session = session(DbKind::MariaDb, 3307).await;
+    execute(&session, "shop", "DROP FUNCTION IF EXISTS df_write").await;
+    execute(&session, "shop", "DROP TABLE IF EXISTS df_written").await;
+    execute(&session, "shop", "CREATE TABLE df_written (a INT)").await;
+    execute(
+        &session,
+        "shop",
+        "CREATE FUNCTION df_write() RETURNS INT MODIFIES SQL DATA \
+         BEGIN INSERT INTO df_written VALUES (1); RETURN 1; END",
+    )
+    .await;
+
+    let products = shop_table("products");
+    let filter = "shop.df_write() = 1".to_owned();
+    let fetched = session
+        .fetch_table(
+            &products,
+            &FetchOptions {
+                filter: Some(filter.clone()),
+                ..FetchOptions::default()
+            },
+        )
+        .await;
+    let counted = session.count_rows(&products, Some(&filter)).await;
+    let written = session
+        .count_rows(&shop_table("df_written"), None)
+        .await
+        .unwrap();
+    execute(&session, "shop", "DROP FUNCTION df_write").await;
+    execute(&session, "shop", "DROP TABLE df_written").await;
+
+    let error = fetched.unwrap_err().to_string();
+    assert!(error.contains("READ ONLY"), "{error}");
+    assert!(counted.is_err());
+    assert_eq!(written, 0);
+    // Pooled connections went back out of the transaction.
+    for _ in 0..8 {
+        assert_eq!(session.count_rows(&products, None).await.unwrap(), 3);
+    }
+}

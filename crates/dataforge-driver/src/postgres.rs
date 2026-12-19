@@ -212,7 +212,7 @@ impl Session {
             .collect();
 
         let rows = client
-            .simple_query(&sql)
+            .simple_query(&read_only(&sql))
             .await?
             .into_iter()
             .filter_map(|message| match message {
@@ -239,11 +239,20 @@ impl Session {
         filter: Option<&str>,
     ) -> Result<u64, DriverError> {
         let client = self.client(&table.database).await?;
-        let row = client
-            .query_one(&count_sql(DbKind::Postgres, table, filter), &[])
-            .await?;
-        let count: i64 = row.get(0);
-        Ok(count.max(0) as u64)
+        let sql = count_sql(DbKind::Postgres, table, filter);
+        // One statement only, as for a page.
+        client.prepare(&sql).await?;
+        let count = client
+            .simple_query(&read_only(&sql))
+            .await?
+            .into_iter()
+            .find_map(|message| match message {
+                SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
+                _ => None,
+            })
+            .and_then(|count| count.parse::<u64>().ok())
+            .unwrap_or(0);
+        Ok(count)
     }
 
     /// The relation's oid, kind, and the server's notes on it.
@@ -756,4 +765,13 @@ async fn open(config: &tokio_postgres::Config, database: &str) -> Result<Arc<Cli
     // the client reports `is_closed` and the next use reconnects.
     tokio::spawn(connection);
     Ok(Arc::new(client))
+}
+
+/// `sql`, a single statement already checked by preparing it, run in a
+/// read-only transaction: a filter typed in a table tab only reads, even
+/// when it calls a function that would write. The two statements go in one
+/// simple query, which runs them in one implicit transaction that ends with
+/// them, so the shared client is left as it was, error or not.
+fn read_only(sql: &str) -> String {
+    format!("SET TRANSACTION READ ONLY;\n{sql}")
 }

@@ -30,6 +30,17 @@ type ColumnsRow = (
     String,
 );
 
+/// Starts the transaction a table page or count runs in, so a filter typed
+/// in a table tab only reads, even when it calls a function that would
+/// write.
+const BEGIN_READ_ONLY: &str = "START TRANSACTION READ ONLY";
+
+/// End a [`BEGIN_READ_ONLY`] transaction. A connection that cannot is broken
+/// and the pool drops it, so the error has nowhere useful to go.
+async fn end_read_only(conn: &mut Conn) {
+    let _ = conn.query_drop("ROLLBACK").await;
+}
+
 /// The character set number MySQL gives binary strings (and numbers).
 const BINARY_CHARSET: u16 = 63;
 
@@ -155,10 +166,18 @@ impl Session {
         let sql = select_sql(DbKind::MySql, table, options);
         let mut conn = self.conn().await?;
         // A prepared statement holds exactly one statement, so a filter
-        // cannot carry a second one along.
-        let mut result = conn.exec_iter(sql, ()).await?;
-        let columns = result.columns().unwrap_or_else(|| Vec::new().into());
-        let rows: Vec<Row> = result.collect().await?;
+        // cannot carry a second one along; the transaction keeps it from
+        // writing.
+        conn.query_drop(BEGIN_READ_ONLY).await?;
+        let fetched = async {
+            let mut result = conn.exec_iter(sql, ()).await?;
+            let columns = result.columns().unwrap_or_else(|| Vec::new().into());
+            let rows: Vec<Row> = result.collect().await?;
+            Ok::<_, mysql_async::Error>((columns, rows))
+        }
+        .await;
+        end_read_only(&mut conn).await;
+        let (columns, rows) = fetched?;
         Ok(ResultSet {
             columns: columns
                 .iter()
@@ -186,12 +205,13 @@ impl Session {
         table: &TableRef,
         filter: Option<&str>,
     ) -> Result<u64, DriverError> {
-        let count: Option<u64> = self
-            .conn()
-            .await?
+        let mut conn = self.conn().await?;
+        conn.query_drop(BEGIN_READ_ONLY).await?;
+        let count: Result<Option<u64>, _> = conn
             .exec_first(count_sql(DbKind::MySql, table, filter), ())
-            .await?;
-        Ok(count.unwrap_or(0))
+            .await;
+        end_read_only(&mut conn).await;
+        Ok(count?.unwrap_or(0))
     }
 
     pub(crate) async fn table_structure(
