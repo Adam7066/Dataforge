@@ -597,14 +597,22 @@ impl QueryClient {
         limit: usize,
         events: &UnboundedSender<QueryEvent>,
     ) -> Result<Outcome, DriverError> {
-        let types: Vec<Type> = match self.client.prepare(sql).await {
-            Ok(statement) => statement
-                .columns()
-                .iter()
-                .map(|c| c.type_().clone())
-                .collect(),
-            Err(_) => Vec::new(),
+        let (types, source): (Vec<Type>, _) = match self.client.prepare(sql).await {
+            Ok(statement) => (
+                statement
+                    .columns()
+                    .iter()
+                    .map(|c| c.type_().clone())
+                    .collect(),
+                single_table(statement.columns()),
+            ),
+            Err(_) => (Vec::new(), None),
         };
+        if let Some(oid) = source
+            && let Some(table) = self.table_of(oid).await
+        {
+            let _ = events.send(QueryEvent::Source(table));
+        }
         let stream = self
             .client
             .simple_query_raw(sql)
@@ -676,6 +684,37 @@ impl QueryClient {
             truncated,
         })
     }
+}
+
+impl QueryClient {
+    /// The table with object id `oid`, unless it is one only this session
+    /// sees (or a lookup fails, which costs only the hint).
+    async fn table_of(&self, oid: u32) -> Option<TableRef> {
+        let row = self
+            .client
+            .query_opt(
+                "SELECT current_database()::text, n.nspname::text, c.relname::text
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE c.oid = $1 AND n.nspname NOT LIKE 'pg\\_temp\\_%'",
+                &[&oid],
+            )
+            .await
+            .ok()??;
+        Some(TableRef {
+            database: row.get(0),
+            schema: Some(row.get(1)),
+            name: row.get(2),
+        })
+    }
+}
+
+/// The one table all of a result's table columns come from, if there is one.
+fn single_table(columns: &[tokio_postgres::Column]) -> Option<u32> {
+    let mut tables = columns
+        .iter()
+        .filter_map(|column| column.table_oid().filter(|oid| *oid != 0));
+    let first = tables.next()?;
+    tables.all(|oid| oid == first).then_some(first)
 }
 
 /// Ask the server to stop whatever `token`'s connection is running.

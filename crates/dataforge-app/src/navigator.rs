@@ -19,6 +19,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     button::Button,
     h_flex,
+    input::{Input, InputEvent, InputState},
     list::ListItem,
     menu::PopupMenuItem,
     notification::Notification,
@@ -93,7 +94,15 @@ pub enum NavigatorEvent {
     /// Open a saved query in a tab.
     OpenQuery(QueryId),
     RenameQuery(QueryId),
+    /// File a saved query in a folder, or take it out of one.
+    MoveQuery(QueryId),
     DeleteQuery(QueryId),
+    /// Rename a folder of saved queries under `connection` (`None` for the
+    /// queries whose connection was deleted).
+    RenameQueryFolder {
+        connection: Option<ConnectionId>,
+        name: String,
+    },
     NewConnection,
     Edit(ConnectionId),
     Duplicate(ConnectionId),
@@ -105,15 +114,28 @@ enum Status {
     Loading,
     Failed(SharedString),
     Empty,
+    /// Tables are loaded but none matches the search.
+    NoMatch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Group,
     Connection(ConnectionId),
-    Database { key: NodeKey, system: bool },
-    Schema { key: NodeKey, system: bool },
+    Database {
+        key: NodeKey,
+        system: bool,
+    },
+    Schema {
+        key: NodeKey,
+        system: bool,
+    },
     Folder,
+    /// A folder of saved queries, named by the user.
+    QueryFolder {
+        connection: Option<ConnectionId>,
+        name: String,
+    },
     Table(TableInfo),
     SavedQuery(QueryId),
     Status(Status),
@@ -153,6 +175,8 @@ struct Builder<'a> {
     queries: &'a [SavedQuery],
     connected: &'a dyn Fn(ConnectionId) -> bool,
     expanded: &'a HashMap<SharedString, bool>,
+    /// Lowercase text table names must contain; empty shows them all.
+    filter: &'a str,
     out: Built,
 }
 
@@ -213,19 +237,54 @@ impl<'a> Builder<'a> {
         if !expanded {
             return item;
         }
-        let rows: Vec<_> = queries
-            .iter()
-            .map(|query| {
-                let query_id = child_id(&id, 'q', &query.id.to_string());
-                let query_scope = scope.clone().map(|scope| Selection {
-                    database: query.database.clone().map(Into::into),
-                    ..scope
-                });
-                self.add(&query_id, Row::SavedQuery(query.id), query_scope);
-                TreeItem::new(query_id, query.name.clone())
-            })
-            .collect();
+        // The user's folders first, by name, then the queries in none.
+        let mut folders: BTreeMap<String, Vec<&SavedQuery>> = BTreeMap::new();
+        let mut loose = Vec::new();
+        for query in queries {
+            match query.folder.as_deref().filter(|name| !name.is_empty()) {
+                Some(name) => folders.entry(name.to_owned()).or_default().push(*query),
+                None => loose.push(*query),
+            }
+        }
+        let mut rows = Vec::new();
+        for (name, members) in folders {
+            let folder_id = child_id(&id, 'f', &name);
+            let row = Row::QueryFolder {
+                connection: scope.as_ref().map(|scope| scope.connection),
+                name: name.clone(),
+            };
+            self.add(&folder_id, row, scope.clone());
+            let expanded = self.is_expanded(&folder_id, true);
+            let mut folder =
+                TreeItem::new(folder_id.clone(), format!("{name} ({})", members.len()))
+                    .folder(true)
+                    .expanded(expanded);
+            if expanded {
+                for query in members {
+                    folder = folder.child(self.saved_query(&folder_id, query, &scope));
+                }
+            }
+            rows.push(folder);
+        }
+        for query in loose {
+            rows.push(self.saved_query(&id, query, &scope));
+        }
         item.children(rows)
+    }
+
+    fn saved_query(
+        &mut self,
+        parent: &SharedString,
+        query: &SavedQuery,
+        scope: &Option<Selection>,
+    ) -> TreeItem {
+        let query_id = child_id(parent, 'q', &query.id.to_string());
+        let query_scope = scope.clone().map(|scope| Selection {
+            database: query.database.clone().map(Into::into),
+            ..scope
+        });
+        self.add(&query_id, Row::SavedQuery(query.id), query_scope);
+        TreeItem::new(query_id, query.name.clone())
     }
 
     fn is_expanded(&self, id: &SharedString, default: bool) -> bool {
@@ -369,11 +428,28 @@ impl<'a> Builder<'a> {
         if all.is_empty() {
             return Vec::new();
         }
-        let (tables, views): (Vec<_>, Vec<_>) =
-            all.iter().partition(|table| table.kind == TableKind::Table);
-        let mut folders = vec![self.folder(parent, 'T', "資料表", &tables, true, scope)];
+        let filter = self.filter;
+        let (tables, views): (Vec<_>, Vec<_>) = all
+            .iter()
+            .filter(|table| filter.is_empty() || table.name.to_lowercase().contains(filter))
+            .partition(|table| table.kind == TableKind::Table);
+        if filter.is_empty() {
+            let mut folders = vec![self.folder(parent, 'T', "資料表", &tables, true, scope)];
+            if !views.is_empty() {
+                folders.push(self.folder(parent, 'V', "檢視", &views, false, scope));
+            }
+            return folders;
+        }
+        // Searching: only folders with matches, open so the matches show.
+        let mut folders = Vec::new();
+        if !tables.is_empty() {
+            folders.push(self.folder(parent, 'T', "資料表", &tables, true, scope));
+        }
         if !views.is_empty() {
-            folders.push(self.folder(parent, 'V', "檢視", &views, false, scope));
+            folders.push(self.folder(parent, 'V', "檢視", &views, true, scope));
+        }
+        if folders.is_empty() {
+            folders.push(self.status(parent, Status::NoMatch, scope));
         }
         folders
     }
@@ -389,7 +465,7 @@ impl<'a> Builder<'a> {
     ) -> TreeItem {
         let id = child_id(parent, tag, "");
         self.add(&id, Row::Folder, Some(scope.clone()));
-        let expanded = self.is_expanded(&id, default_expanded);
+        let expanded = !self.filter.is_empty() || self.is_expanded(&id, default_expanded);
         let item = TreeItem::new(id.clone(), format!("{label} ({})", tables.len()))
             .folder(true)
             .expanded(expanded);
@@ -420,6 +496,7 @@ impl<'a> Builder<'a> {
             Status::Loading => SharedString::from("載入中…"),
             Status::Failed(err) => err.clone(),
             Status::Empty => "（空）".into(),
+            Status::NoMatch => "沒有符合的資料表".into(),
         };
         self.add(&id, Row::Status(status), Some(scope.clone()));
         TreeItem::new(id, label).disabled(true)
@@ -476,6 +553,9 @@ pub struct Navigator {
     catalog: Entity<Catalog>,
     saved_queries: Entity<SavedQueries>,
     tree: Entity<TreeState>,
+    search: Entity<InputState>,
+    /// The search text, lowercased and trimmed.
+    filter: String,
     nodes: Rc<HashMap<SharedString, Node>>,
     /// Expansion the user chose, overriding each node's default.
     expanded: HashMap<SharedString, bool>,
@@ -508,17 +588,29 @@ impl Navigator {
         let saved = cx.observe(&connections, |this, _, cx| this.rebuild(cx));
         let loaded = cx.observe(&catalog, |this, _, cx| this.rebuild(cx));
         let queries = cx.observe(&saved_queries, |this, _, cx| this.rebuild(cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜尋資料表"));
+        let searched = cx.subscribe(&search, |this, search, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let filter = search.read(cx).value().trim().to_lowercase();
+                if filter != this.filter {
+                    this.filter = filter;
+                    this.rebuild(cx);
+                }
+            }
+        });
         let mut this = Self {
             connections,
             catalog,
             saved_queries,
             tree,
+            search,
+            filter: String::new(),
             nodes: Rc::default(),
             expanded: HashMap::new(),
             selected: None,
             selection: None,
             prompt: None,
-            _subscriptions: vec![selection, expansion, saved, loaded, queries],
+            _subscriptions: vec![selection, expansion, saved, loaded, queries, searched],
         };
         this.rebuild(cx);
         this
@@ -563,6 +655,7 @@ impl Navigator {
             queries: self.saved_queries.read(cx).items(),
             connected: &connected,
             expanded: &self.expanded,
+            filter: &self.filter,
             out: Built::default(),
         }
         .build(self.connections.read(cx).items());
@@ -839,11 +932,11 @@ impl Navigator {
                             .into_any_element(),
                     )
                 }
-                Some(Row::Status(Status::Empty)) => {
+                Some(Row::Status(Status::Empty | Status::NoMatch)) => {
                     label_color = Some(muted);
                     None
                 }
-                Some(Row::Group) | Some(Row::Folder) | None => {
+                Some(Row::Group | Row::Folder | Row::QueryFolder { .. }) | None => {
                     Some(Icon::new(IconName::Folder).small().into_any_element())
                 }
             };
@@ -992,8 +1085,21 @@ impl Navigator {
                     menu.separator()
                         .item(action("開啟", emit(NavigatorEvent::OpenQuery)))
                         .item(action("重新命名…", emit(NavigatorEvent::RenameQuery)))
+                        .item(action("移到資料夾…", emit(NavigatorEvent::MoveQuery)))
                         .separator()
                         .item(action("刪除…", emit(NavigatorEvent::DeleteQuery)).danger())
+                }
+                Row::QueryFolder { connection, name } => {
+                    let (connection, name) = (*connection, name.clone());
+                    menu.item(action(
+                        "重新命名資料夾…",
+                        Box::new(move |_, _, cx| {
+                            cx.emit(NavigatorEvent::RenameQueryFolder {
+                                connection,
+                                name: name.clone(),
+                            })
+                        }),
+                    ))
                 }
                 _ => menu,
             }
@@ -1013,12 +1119,17 @@ impl Render for Navigator {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("連線"),
+                h_flex().px_2().py_2().child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .id("navigator-search"),
+                ),
             )
             .child(div().flex_1().min_h_0().child(body))
     }
@@ -1063,6 +1174,7 @@ mod tests {
             queries,
             connected: &connected,
             expanded,
+            filter: "",
             out: Built::default(),
         }
         .build(connections)
@@ -1184,6 +1296,7 @@ mod tests {
             id: QueryId::new(),
             connection,
             database: Some("app".into()),
+            folder: None,
             name: name.into(),
             sql: "SELECT 1".into(),
         };
@@ -1208,5 +1321,98 @@ mod tests {
             node.scope.as_ref().unwrap().database.as_deref(),
             Some("app")
         );
+    }
+
+    #[test]
+    fn searching_keeps_matching_tables_and_opens_their_folders() {
+        let mut config = ConnectionConfig::new(DbKind::MySql);
+        config.name = "my".into();
+        config.database = Some("shop".into());
+        let conn = connection_item_id(config.id);
+        let table = |name: &str, kind| TableInfo {
+            name: name.into(),
+            kind,
+        };
+        let loads = HashMap::from([
+            (
+                NodeKey::Connection(config.id),
+                Load::Loaded(Children::Databases(vec!["shop".into()])),
+            ),
+            (
+                NodeKey::Database(config.id, "shop".into()),
+                Load::Loaded(Children::Tables(vec![
+                    table("Orders", TableKind::Table),
+                    table("users", TableKind::Table),
+                    table("order_totals", TableKind::View),
+                ])),
+            ),
+        ]);
+        let expanded = HashMap::from([(conn, true)]);
+        let search = |filter: &str| {
+            let connected = |_| true;
+            Builder {
+                loads: &loads,
+                queries: &[],
+                connected: &connected,
+                expanded: &expanded,
+                filter,
+                out: Built::default(),
+            }
+            .build(std::slice::from_ref(&config))
+        };
+
+        let built = search("order");
+        let shop = &built.items[0].children[0];
+        assert_eq!(labels(&shop.children), ["資料表 (1)", "檢視 (1)"]);
+        assert!(shop.children.iter().all(|folder| folder.is_expanded()));
+        assert_eq!(labels(&shop.children[0].children), ["Orders"]);
+        assert_eq!(labels(&shop.children[1].children), ["order_totals"]);
+
+        let built = search("nothing");
+        assert_eq!(
+            labels(&built.items[0].children[0].children),
+            ["沒有符合的資料表"]
+        );
+
+        let built = search("");
+        let shop = &built.items[0].children[0];
+        assert_eq!(labels(&shop.children), ["資料表 (2)", "檢視 (1)"]);
+        assert!(!shop.children[1].is_expanded(), "views start closed");
+    }
+
+    #[test]
+    fn saved_queries_in_folders_come_before_the_rest() {
+        let config = named("pg", None);
+        let conn = connection_item_id(config.id);
+        let query = |name: &str, folder: Option<&str>| SavedQuery {
+            id: QueryId::new(),
+            connection: Some(config.id),
+            database: None,
+            folder: folder.map(Into::into),
+            name: name.into(),
+            sql: "SELECT 1".into(),
+        };
+        let queries = [
+            query("loose", None),
+            query("daily", Some("reports")),
+            query("cleanup", Some("admin")),
+            query("weekly", Some("reports")),
+        ];
+        let loads = HashMap::from([(
+            NodeKey::Connection(config.id),
+            Load::Loaded(Children::Databases(vec![])),
+        )]);
+        let folder = child_id(&conn, 'Q', "");
+        let expanded = HashMap::from([(conn.clone(), true), (folder.clone(), true)]);
+        let built = build_with(std::slice::from_ref(&config), &queries, &loads, &expanded);
+
+        let all = &built.items[0].children.last().unwrap();
+        assert_eq!(all.label.as_ref(), "查詢 (4)");
+        assert_eq!(labels(&all.children), ["admin (1)", "reports (2)", "loose"]);
+        assert_eq!(labels(&all.children[1].children), ["daily", "weekly"]);
+        assert!(matches!(
+            &built.nodes[&all.children[1].id].row,
+            Row::QueryFolder { connection, name } if *connection == Some(config.id) && name == "reports"
+        ));
     }
 }

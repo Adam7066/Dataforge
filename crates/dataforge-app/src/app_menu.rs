@@ -7,8 +7,8 @@ use gpui_kit::*;
 
 use crate::query_view::{CancelQuery, RunAll, RunStatement, SaveQuery};
 use crate::workspace::{
-    self, CloseTab, NewConnection, NewQuery, ShowHistory, ShowPalette, ToggleInspector,
-    ToggleNavigator, ToggleTheme,
+    self, CloseTab, NewConnection, NewQuery, ShowHistory, ShowPalette, ShowSettings,
+    ToggleInspector, ToggleNavigator, ToggleTheme,
 };
 
 actions!(dataforge, [Quit, Hide, HideOthers, ShowAll]);
@@ -27,6 +27,8 @@ pub fn init(cx: &mut App) {
 
     cx.set_menus([
         Menu::new("Dataforge").items([
+            MenuItem::action("設定…", ShowSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("服務", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("隱藏 Dataforge", Hide),

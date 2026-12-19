@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Cell, ResultColumn};
+use crate::model::{Cell, ResultColumn, TableRef};
 
 /// Rows sent together, unless [`BATCH_INTERVAL`] passes first.
 pub(crate) const BATCH_ROWS: usize = 500;
@@ -25,6 +25,9 @@ pub enum QueryEvent {
     Columns(Vec<ResultColumn>),
     /// The next rows, in order.
     Rows(Vec<Box<[Cell]>>),
+    /// Every column that comes from a table comes from this one. Sent at
+    /// most once, when the server says so; computed columns do not count.
+    Source(TableRef),
 }
 
 /// How a statement ended.

@@ -29,5 +29,6 @@ pub mod query_view;
 mod result_grid;
 pub mod runtime;
 mod saved_queries;
+pub mod settings;
 mod table_view;
 pub mod workspace;

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dataforge_core::{ConnectionConfig, DbKind, SslMode};
 use dataforge_driver::{
-    Cell, DriverError, Outcome, QueryConnection, QueryEvent, ResultColumn, Session,
+    Cell, DriverError, Outcome, QueryConnection, QueryEvent, ResultColumn, Session, TableRef, sql,
 };
 use tokio::sync::mpsc;
 
@@ -32,6 +32,7 @@ struct Run {
     columns: Vec<ResultColumn>,
     rows: Vec<Box<[Cell]>>,
     batches: usize,
+    source: Option<TableRef>,
     result: Result<Outcome, DriverError>,
 }
 
@@ -43,6 +44,7 @@ async fn run(conn: &QueryConnection, sql: &str, limit: usize) -> Run {
         columns: Vec::new(),
         rows: Vec::new(),
         batches: 0,
+        source: None,
         result,
     };
     while let Some(event) = received.recv().await {
@@ -52,6 +54,7 @@ async fn run(conn: &QueryConnection, sql: &str, limit: usize) -> Run {
                 out.batches += 1;
                 out.rows.extend(rows);
             }
+            QueryEvent::Source(table) => out.source = Some(table),
         }
     }
     out
@@ -95,6 +98,46 @@ async fn postgres_streams_rows_and_stops_at_the_limit() {
     let returning = run(&conn, "DELETE FROM scratch WHERE a > 1 RETURNING a", 10).await;
     assert_eq!(returning.rows.len(), 2);
     assert_eq!(returning.result.unwrap().affected, None);
+}
+
+#[tokio::test]
+async fn postgres_reports_the_table_a_result_comes_from() {
+    if !enabled() {
+        return;
+    }
+    let session = session(DbKind::Postgres, 5432).await;
+    let conn = session.open_query(Some("app_db"), false).await.unwrap();
+    let source = async |sql: &str| run(&conn, sql, 5).await.source;
+    let table = |schema: &str, name: &str| TableRef {
+        database: "app_db".into(),
+        schema: Some(schema.into()),
+        name: name.into(),
+    };
+
+    assert_eq!(
+        source("SELECT id, email FROM users").await,
+        Some(table("public", "users"))
+    );
+    assert_eq!(
+        source("SELECT upper(email), id FROM users WHERE id < 3").await,
+        Some(table("public", "users")),
+        "computed columns do not count"
+    );
+    assert_eq!(
+        source("SELECT * FROM analytics.daily_signups").await,
+        Some(table("analytics", "daily_signups"))
+    );
+    assert_eq!(source("SELECT count(*) FROM users").await, None);
+    assert_eq!(
+        source("SELECT u.id, o.id FROM users u, orders o LIMIT 1").await,
+        None
+    );
+    run(&conn, "CREATE TEMP TABLE mine (a int)", 1).await;
+    assert_eq!(
+        source("SELECT a FROM mine").await,
+        None,
+        "only this session sees it"
+    );
 }
 
 #[tokio::test]
@@ -179,6 +222,33 @@ async fn mysql_round_trip(kind: DbKind, port: u16) {
     assert_eq!(text(&products.rows[0][2]), "450.00");
     assert!(products.columns[2].numeric);
     assert_eq!(products.rows[0][3], Cell::Null);
+    assert_eq!(
+        products.source,
+        Some(TableRef {
+            database: "shop".into(),
+            schema: None,
+            name: "products".into(),
+        })
+    );
+    let source = async |sql: &str| run(&conn, sql, 5).await.source;
+    assert_eq!(source("SELECT count(*) FROM products").await, None);
+    assert_eq!(
+        source("SELECT p.id, i.id FROM products p, order_items i").await,
+        None
+    );
+
+    // A script with `DELIMITER`, split as a query tab splits it.
+    let script = "DROP PROCEDURE IF EXISTS df_two;\n\
+                  DELIMITER //\n\
+                  CREATE PROCEDURE df_two()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND //\n\
+                  DELIMITER ;\n\
+                  DROP PROCEDURE df_two;";
+    let statements = sql::split(script, kind);
+    assert_eq!(statements.len(), 3);
+    for range in statements {
+        let done = run(&conn, &script[range.clone()], 5).await;
+        assert!(done.result.is_ok(), "{}: {:?}", &script[range], done.result);
+    }
 
     let many = run(
         &conn,

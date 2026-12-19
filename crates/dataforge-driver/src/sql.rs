@@ -6,6 +6,10 @@
 //! comments, and backslash escapes), so a `;` inside any of them does not end
 //! a statement. `BEGIN … END` blocks (MySQL routines and triggers, Postgres
 //! `BEGIN ATOMIC`) are kept whole as well.
+//!
+//! MySQL scripts may also change the terminator with the mysql client's
+//! `DELIMITER` command, as dumps of routines and triggers do. The command
+//! itself is not sent; statements then end at the new terminator.
 
 use std::ops::Range;
 
@@ -15,6 +19,10 @@ use dataforge_core::DbKind;
 enum Kind {
     Word,
     Semicolon,
+    /// The terminator set by `DELIMITER`; it ends a statement wherever it is.
+    Delimiter,
+    /// A `DELIMITER …` line, which is no statement of its own.
+    DelimiterCommand,
     Open,
     Close,
     /// Whitespace holding at least one empty line.
@@ -33,15 +41,46 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
 }
 
-/// The tokens of `sql`. Comments and plain whitespace produce none.
+/// The tokens of a script, where MySQL's `DELIMITER` commands apply.
+/// Comments and plain whitespace produce none.
 fn lex(sql: &str, kind: DbKind) -> Vec<Token> {
+    lex_with(sql, kind, true)
+}
+
+/// The tokens of one statement already cut from its script. `DELIMITER`
+/// means nothing here, so a statement cannot hide its own words from
+/// [`risk`] and [`is_read_only`] by declaring one of them a terminator.
+fn lex_statement(sql: &str, kind: DbKind) -> Vec<Token> {
+    lex_with(sql, kind, false)
+}
+
+fn lex_with(sql: &str, kind: DbKind, commands: bool) -> Vec<Token> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::new();
     let mut i = 0;
     let push = |tokens: &mut Vec<Token>, kind, range| tokens.push(Token { kind, range });
+    // A terminator other than `;`, set by `DELIMITER`.
+    let mut delimiter: Option<&str> = None;
+    let ends_here =
+        |delimiter: Option<&str>, i: usize| delimiter.is_some_and(|d| sql[i..].starts_with(d));
 
     while i < len {
+        if ends_here(delimiter, i) {
+            let end = i + delimiter.map_or(0, str::len);
+            push(&mut tokens, Kind::Delimiter, i..end);
+            i = end;
+            continue;
+        }
+        if commands
+            && kind.is_mysql_family()
+            && let Some((end, value)) = delimiter_command(sql, i, &tokens)
+        {
+            delimiter = (value != ";").then_some(value);
+            push(&mut tokens, Kind::DelimiterCommand, i..end);
+            i = end;
+            continue;
+        }
         let b = bytes[i];
         let next = bytes.get(i + 1).copied();
         let start = i;
@@ -124,7 +163,13 @@ fn lex(sql: &str, kind: DbKind) -> Vec<Token> {
             }
             b';' => {
                 i += 1;
-                push(&mut tokens, Kind::Semicolon, start..i);
+                // Under another terminator, `;` is part of the statement.
+                let kind = if delimiter.is_some() {
+                    Kind::Other
+                } else {
+                    Kind::Semicolon
+                };
+                push(&mut tokens, kind, start..i);
             }
             b'(' => {
                 i += 1;
@@ -135,7 +180,8 @@ fn lex(sql: &str, kind: DbKind) -> Vec<Token> {
                 push(&mut tokens, Kind::Close, start..i);
             }
             b if is_word_byte(b) => {
-                while i < len && is_word_byte(bytes[i]) {
+                // `END$$` is a word and then the terminator.
+                while i < len && is_word_byte(bytes[i]) && !(i > start && ends_here(delimiter, i)) {
                     i += 1;
                 }
                 push(&mut tokens, Kind::Word, start..i);
@@ -152,6 +198,50 @@ fn lex(sql: &str, kind: DbKind) -> Vec<Token> {
         }
     }
     tokens
+}
+
+/// A `DELIMITER <terminator>` command starting at `i`: its end and the new
+/// terminator. Like the mysql client, it is taken only as the first thing on
+/// its line, and here only where a statement would start.
+fn delimiter_command<'a>(sql: &'a str, i: usize, tokens: &[Token]) -> Option<(usize, &'a str)> {
+    const COMMAND: &str = "DELIMITER";
+    let bytes = sql.as_bytes();
+    if !sql
+        .get(i..i + COMMAND.len())
+        .is_some_and(|word| word.eq_ignore_ascii_case(COMMAND))
+    {
+        return None;
+    }
+    let line_start = bytes[..i]
+        .iter()
+        .rev()
+        .find(|b| !matches!(b, b' ' | b'\t'))
+        .is_none_or(|b| *b == b'\n');
+    let statement_start = tokens
+        .iter()
+        .rev()
+        .find(|t| t.kind != Kind::BlankLine)
+        .is_none_or(|t| {
+            matches!(
+                t.kind,
+                Kind::Semicolon | Kind::Delimiter | Kind::DelimiterCommand
+            )
+        });
+    if !line_start || !statement_start {
+        return None;
+    }
+    let mut j = i + COMMAND.len();
+    if !matches!(bytes.get(j), Some(b' ' | b'\t')) {
+        return None;
+    }
+    while matches!(bytes.get(j), Some(b' ' | b'\t')) {
+        j += 1;
+    }
+    let value_start = j;
+    while j < bytes.len() && !bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    (j > value_start).then(|| (j, &sql[value_start..j]))
 }
 
 fn skip_line(bytes: &[u8], mut i: usize) -> usize {
@@ -217,6 +307,13 @@ fn statements(sql: &str, tokens: &[Token], blank_lines: bool) -> Vec<Range<usize
         match token.kind {
             Kind::Semicolon if parens == 0 && blocks == 0 => {
                 close(&mut start, end, &mut out);
+                continue;
+            }
+            // The user chose where statements end; trust it over counting.
+            Kind::Delimiter | Kind::DelimiterCommand => {
+                close(&mut start, end, &mut out);
+                parens = 0;
+                blocks = 0;
                 continue;
             }
             Kind::BlankLine => {
@@ -343,7 +440,7 @@ fn verb(top: &[String]) -> Option<&str> {
 
 /// What makes the single statement `sql` dangerous, if anything.
 pub fn risk(sql: &str, kind: DbKind) -> Option<Risk> {
-    let tokens = lex(sql, kind);
+    let tokens = lex_statement(sql, kind);
     let top = top_words(sql, &tokens);
     match verb(&top)? {
         "UPDATE" | "DELETE" if !top.iter().any(|w| w == "WHERE") => Some(Risk::NoWhere),
@@ -378,7 +475,7 @@ pub fn is_read_only(sql: &str, kind: DbKind) -> bool {
         "TRANSACTION",
         "WRITE",
     ];
-    let tokens = lex(sql, kind);
+    let tokens = lex_statement(sql, kind);
     let words = all_words(sql, &tokens);
     let Some(first) = words.first() else {
         return true;
@@ -462,6 +559,48 @@ mod tests {
     }
 
     #[test]
+    fn mysql_delimiter_changes_the_terminator() {
+        let sql = "DROP PROCEDURE IF EXISTS p;\n\
+                   DELIMITER //\n\
+                   CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT ';//';\nEND //\n\
+                   delimiter $$\n\
+                   CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET NEW.a = 1; SELECT 2$$\n\
+                   CREATE FUNCTION f() RETURNS INT RETURN 1$$\n\
+                   DELIMITER ;\n\
+                   CALL p(); SELECT 3";
+        assert_eq!(
+            texts(sql, DbKind::MySql),
+            [
+                "DROP PROCEDURE IF EXISTS p",
+                "CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT ';//';\nEND",
+                "CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET NEW.a = 1; SELECT 2",
+                "CREATE FUNCTION f() RETURNS INT RETURN 1",
+                "CALL p()",
+                "SELECT 3",
+            ]
+        );
+        // The cursor inside the routine picks all of it.
+        let body = sql.find("SELECT 1").unwrap();
+        let at = statement_at(sql, DbKind::MySql, body).map(|r| &sql[r]);
+        assert!(at.is_some_and(|s| s.starts_with("CREATE PROCEDURE") && s.ends_with("END")));
+    }
+
+    #[test]
+    fn delimiter_is_a_command_only_where_a_statement_starts() {
+        // A column named `delimiter` mid-statement, and Postgres, which has
+        // no such command.
+        let sql = "SELECT a,\ndelimiter FROM t; SELECT 2";
+        assert_eq!(
+            texts(sql, DbKind::MySql),
+            ["SELECT a,\ndelimiter FROM t", "SELECT 2"]
+        );
+        assert_eq!(
+            texts("DELIMITER //\nSELECT 1//", DbKind::Postgres),
+            ["DELIMITER //\nSELECT 1//"]
+        );
+    }
+
+    #[test]
     fn the_cursor_picks_the_statement_around_it() {
         let sql = "SELECT 1;\nSELECT 2\nFROM t;\n\nSELECT 3\n\nSELECT\n  (1\n\n)";
         let at = |offset| statement_at(sql, DbKind::Postgres, offset).map(|r| &sql[r]);
@@ -529,5 +668,13 @@ mod tests {
             DbKind::MySql
         ));
         assert!(is_read_only("USE shop", DbKind::MySql));
+    }
+
+    #[test]
+    fn a_statement_cannot_declare_its_own_delimiter() {
+        // A `DELIMITER` inside one statement would turn its words into
+        // terminators; the checks read them as words.
+        let sql = "SELECT 1;\nDELIMITER DROP\nDROP TABLE t";
+        assert!(!is_read_only(sql, DbKind::MySql));
     }
 }

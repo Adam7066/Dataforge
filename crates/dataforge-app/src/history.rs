@@ -32,7 +32,9 @@ impl History {
 
     pub fn record(&self, entry: HistoryEntry, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        let write = cx.background_spawn(async move { store.lock().unwrap().add_history(&entry) });
+        let keep = crate::settings::get(cx).history_limit;
+        let write =
+            cx.background_spawn(async move { store.lock().unwrap().add_history(&entry, keep) });
         cx.spawn(async move |this, cx| {
             match write.await {
                 Ok(()) => this.update(cx, |_, cx| cx.notify()).ok(),

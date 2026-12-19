@@ -28,6 +28,7 @@ pub enum PaletteCommand {
     ToggleNavigator,
     ToggleInspector,
     ToggleTheme,
+    ShowSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +169,7 @@ impl Palette {
                 "切換深色／淺色主題",
                 PaletteCommand::ToggleTheme,
             ),
+            (IconName::Settings, "設定", PaletteCommand::ShowSettings),
         ]
         .into_iter()
         .map(|(icon, label, command)| Entry {

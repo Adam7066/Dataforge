@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dataforge_core::{ConnectionId, QueryId};
-use dataforge_driver::{TableKind, quote};
+use dataforge_driver::{TableKind, TableRef, quote};
 use dataforge_store::Store;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -27,7 +27,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, Children, Load, NodeKey},
     connection_dialog,
     connections::Connections,
     history::{History, HistoryEvent, HistoryPanel},
@@ -37,6 +37,7 @@ use crate::{
     query_view::{QuerySeed, QueryView, QueryViewEvent},
     runtime,
     saved_queries::{self, SavedQueries},
+    settings,
     table_view::{self, DEFAULT_PAGE_SIZE, PageSize, TableView, TableViewEvent},
 };
 
@@ -50,7 +51,8 @@ actions!(
         ShowHistory,
         ShowPalette,
         CloseTab,
-        ToggleTheme
+        ToggleTheme,
+        ShowSettings
     ]
 );
 
@@ -116,6 +118,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("t"), NewQuery, Some(CONTEXT)),
         KeyBinding::new(shortcut!("y"), ShowHistory, Some(CONTEXT)),
         KeyBinding::new(shortcut!("p"), ShowPalette, Some(CONTEXT)),
+        KeyBinding::new(shortcut!(","), ShowSettings, Some(CONTEXT)),
     ]);
     crate::query_view::init(cx);
     install_themes(cx);
@@ -204,6 +207,7 @@ impl Workspace {
         let history = cx.new(|_| History::new(store.clone()));
 
         let layout: Layout = load_value(&store, LAYOUT_KEY);
+        settings::load(&store, cx);
         cx.set_global(PageSize(layout.page_size));
         if layout.dark {
             Theme::change(ThemeMode::Dark, Some(window), cx);
@@ -236,6 +240,10 @@ impl Workspace {
                     NavigatorEvent::OpenQuery(id) => this.open_saved(*id, window, cx),
                     NavigatorEvent::RenameQuery(id) => this.rename_saved(*id, window, cx),
                     NavigatorEvent::DeleteQuery(id) => this.confirm_delete_query(*id, window, cx),
+                    NavigatorEvent::MoveQuery(id) => this.move_saved(*id, window, cx),
+                    NavigatorEvent::RenameQueryFolder { connection, name } => {
+                        this.rename_query_folder(*connection, name.clone(), window, cx)
+                    }
                     NavigatorEvent::NewConnection => {
                         this.new_connection(&NewConnection, window, cx)
                     }
@@ -455,6 +463,73 @@ impl Workspace {
         );
     }
 
+    /// File a saved query in a folder, asked for by name.
+    fn move_saved(&mut self, id: QueryId, window: &mut Window, cx: &mut Context<Self>) {
+        let saved_queries = self.saved_queries.clone();
+        let Some(query) = saved_queries.read(cx).get(id).cloned() else {
+            return;
+        };
+        let existing = saved_queries.read(cx).folders(query.connection);
+        let initial = query.folder.clone().unwrap_or_default();
+        saved_queries::ask_folder(
+            "移到資料夾",
+            initial,
+            &existing,
+            window,
+            cx,
+            move |folder, window, cx| {
+                let moved = dataforge_core::SavedQuery {
+                    folder: (!folder.is_empty()).then_some(folder),
+                    ..query.clone()
+                };
+                let task = saved_queries.update(cx, |queries, cx| queries.save(moved, cx));
+                notify_failure(task, "無法移動查詢", window, cx);
+            },
+        );
+    }
+
+    /// Rename a folder by moving every query in it; an existing name merges
+    /// the two, an empty one takes the queries out of folders.
+    fn rename_query_folder(
+        &mut self,
+        connection: Option<ConnectionId>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved_queries = self.saved_queries.clone();
+        let queries = saved_queries.read(cx);
+        let members: Vec<_> = queries
+            .for_connection(connection)
+            .filter(|query| query.folder.as_deref() == Some(name.as_str()))
+            .cloned()
+            .collect();
+        let existing: Vec<String> = queries
+            .folders(connection)
+            .into_iter()
+            .filter(|folder| *folder != name)
+            .collect();
+        saved_queries::ask_folder(
+            "重新命名資料夾",
+            name,
+            &existing,
+            window,
+            cx,
+            move |folder, window, cx| {
+                let folder = (!folder.is_empty()).then_some(folder);
+                let moved = members
+                    .iter()
+                    .map(|query| dataforge_core::SavedQuery {
+                        folder: folder.clone(),
+                        ..query.clone()
+                    })
+                    .collect();
+                let task = saved_queries.update(cx, |queries, cx| queries.save_all(moved, cx));
+                notify_failure(task, "無法重新命名資料夾", window, cx);
+            },
+        );
+    }
+
     fn confirm_delete_query(&mut self, id: QueryId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.saved_queries.read(cx).get(id).map(|q| q.name.clone()) else {
             return;
@@ -516,6 +591,14 @@ impl Workspace {
             QueryViewEvent::Edited => {
                 this.schedule_save(cx);
                 cx.notify();
+            }
+            QueryViewEvent::ResultChanged => {
+                let active = this.active_tab.and_then(|ix| this.tabs.get(ix)).cloned();
+                if let Some(ContentTab::Query(active)) = active
+                    && active == *view
+                {
+                    this.select_query(view, cx);
+                }
             }
         });
         self._subscriptions.push(events);
@@ -747,23 +830,53 @@ impl Workspace {
         }
     }
 
-    /// A query tab shows; the inspector has nothing for it.
-    fn query_active(&self) -> bool {
-        matches!(
-            self.active_tab.and_then(|ix| self.tabs.get(ix)),
-            Some(ContentTab::Query(_))
-        )
+    /// Whether the inspector has something for the middle column: always
+    /// for a table tab, and for a query tab only while its result comes
+    /// from one table.
+    fn inspector_applies(&self) -> bool {
+        match self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            Some(ContentTab::Query(_)) => self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.table.is_some()),
+            _ => true,
+        }
     }
 
+    /// Select what the query tab works on: the table its result comes
+    /// from, or else its connection and database.
     fn select_query(&mut self, view: &Entity<QueryView>, cx: &mut Context<Self>) {
         let view = view.read(cx);
-        let selection = view.connection().map(|connection| Selection {
-            connection,
-            database: view.database().cloned(),
-            schema: None,
-            table: None,
+        let selection = view.connection().map(|connection| match view.source() {
+            Some(table) => {
+                let kind = self.table_kind(connection, table, cx);
+                Selection::of_table(connection, table, kind)
+            }
+            None => Selection {
+                connection,
+                database: view.database().cloned(),
+                schema: None,
+                table: None,
+            },
         });
         self.select(selection, cx);
+    }
+
+    /// Whether `table` is a table or a view, as far as the tree has loaded;
+    /// a table when it has not.
+    fn table_kind(&self, connection: ConnectionId, table: &TableRef, cx: &App) -> TableKind {
+        let database = SharedString::from(table.database.clone());
+        let key = match &table.schema {
+            Some(schema) => NodeKey::Schema(connection, database, schema.clone().into()),
+            None => NodeKey::Database(connection, database),
+        };
+        match self.catalog.read(cx).load(&key) {
+            Some(Load::Loaded(Children::Tables(tables))) => tables
+                .iter()
+                .find(|info| info.name == table.name)
+                .map_or(TableKind::Table, |info| info.kind),
+            _ => TableKind::Table,
+        }
     }
 
     fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -869,8 +982,13 @@ impl Workspace {
                     self.toggle_inspector(&ToggleInspector, window, cx)
                 }
                 PaletteCommand::ToggleTheme => self.toggle_theme(&ToggleTheme, window, cx),
+                PaletteCommand::ShowSettings => self.show_settings(&ShowSettings, window, cx),
             },
         }
+    }
+
+    fn show_settings(&mut self, _: &ShowSettings, window: &mut Window, cx: &mut Context<Self>) {
+        settings::open(self.store.clone(), window, cx);
     }
 
     fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
@@ -893,6 +1011,25 @@ impl Workspace {
             Some(_) => self.remove_tab(ix, window, cx),
             None => {}
         }
+    }
+
+    /// Move the tab at `from` to `to`, shifting the ones between; the same
+    /// tab stays active.
+    fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self
+            .active_tab
+            .and_then(|ix| self.tabs.get(ix))
+            .map(ContentTab::entity_id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active_tab = active.and_then(|id| self.tabs.iter().position(|t| t.entity_id() == id));
+        if let Some(ix) = self.active_tab {
+            self.activate_tab(ix, window, cx);
+        }
+        cx.notify();
     }
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1076,6 +1213,15 @@ impl Workspace {
                             })),
                     )
                     .child(
+                        Button::new("show-settings")
+                            .ghost()
+                            .icon(IconName::Settings)
+                            .tooltip_with_action("設定", &ShowSettings, Some(CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_settings(&ShowSettings, window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("toggle-theme")
                             .ghost()
                             .icon(if dark { IconName::Sun } else { IconName::Moon })
@@ -1138,10 +1284,27 @@ impl Workspace {
                     (title, IconName::FileCode, view.is_running())
                 }
             };
+            let dragged = DraggedTab {
+                ix,
+                label: label.clone(),
+                icon,
+            };
             Tab::new()
                 // Room between the tab's edges and its icon and close button.
                 .px_2()
                 .label(label)
+                // Drag onto another tab to take its place; middle-click closes.
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    this.move_tab(dragged.ix, ix, window, cx)
+                }))
+                .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.close_tab_at(ix, window, cx);
+                    }
+                }))
                 .prefix(if busy {
                     Icon::new(IconName::Loader).small()
                 } else {
@@ -1212,6 +1375,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_history))
             .on_action(cx.listener(Self::show_palette))
             .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(Self::show_settings))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -1234,12 +1398,38 @@ impl Render for Workspace {
                                 .size(self.inspector_width)
                                 .size_range(px(200.)..px(520.))
                                 .fixed()
-                                .visible(self.inspector_visible && !self.query_active())
+                                .visible(self.inspector_visible && self.inspector_applies())
                                 .child(self.inspector.clone()),
                         ),
                 ),
             )
             .child(StatusBar::new().left(location).right(server))
+    }
+}
+
+/// A tab being dragged along the tab strip, drawn under the pointer.
+#[derive(Clone)]
+struct DraggedTab {
+    ix: usize,
+    label: SharedString,
+    icon: IconName,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .text_sm()
+            .shadow_md()
+            .child(Icon::new(self.icon).small())
+            .child(self.label.clone())
     }
 }
 

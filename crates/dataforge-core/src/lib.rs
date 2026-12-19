@@ -91,6 +91,8 @@ pub struct SavedQuery {
     /// `None` once its connection is deleted.
     pub connection: Option<ConnectionId>,
     pub database: Option<String>,
+    /// The folder it is filed in under its connection; `None` for none.
+    pub folder: Option<String>,
     pub name: String,
     pub sql: String,
 }

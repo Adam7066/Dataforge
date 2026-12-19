@@ -57,7 +57,7 @@ const MIGRATIONS: &[&str] = &[
         executed_at   INTEGER NOT NULL
     );
     CREATE INDEX query_history_executed_at ON query_history (executed_at);",
-    // 3: named queries. `folder` is reserved for grouping them later.
+    // 3: named queries, optionally filed in a folder.
     "CREATE TABLE saved_queries (
         id            TEXT PRIMARY KEY,
         connection_id TEXT REFERENCES connections (id) ON DELETE SET NULL,
@@ -69,9 +69,6 @@ const MIGRATIONS: &[&str] = &[
         updated_at    INTEGER NOT NULL
     );",
 ];
-
-/// History entries kept; older ones go when new ones arrive.
-pub const HISTORY_LIMIT: i64 = 5_000;
 
 /// How a statement in the history ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,9 +207,8 @@ impl Store {
         Ok(())
     }
 
-    /// Record a statement, dropping the oldest entries past
-    /// [`HISTORY_LIMIT`].
-    pub fn add_history(&self, entry: &HistoryEntry) -> Result<()> {
+    /// Record a statement, then drop the oldest entries so `keep` remain.
+    pub fn add_history(&self, entry: &HistoryEntry, keep: usize) -> Result<()> {
         self.db.execute(
             "INSERT INTO query_history
                (connection_id, database_name, sql, status, elapsed_ms, rows, executed_at)
@@ -230,7 +226,7 @@ impl Store {
         self.db.execute(
             "DELETE FROM query_history WHERE id <=
                (SELECT id FROM query_history ORDER BY id DESC LIMIT 1 OFFSET ?1)",
-            params![HISTORY_LIMIT],
+            params![keep as i64],
         )?;
         Ok(())
     }
@@ -274,24 +270,32 @@ impl Store {
     /// Saved queries, by name.
     pub fn saved_queries(&self) -> Result<Vec<SavedQuery>> {
         let mut stmt = self.db.prepare(
-            "SELECT id, connection_id, database_name, name, sql FROM saved_queries
+            "SELECT id, connection_id, database_name, folder, name, sql FROM saved_queries
              ORDER BY name COLLATE NOCASE, created_at",
         )?;
         let parse_id = |text: String| text.parse::<uuid::Uuid>().ok();
         let rows = stmt.query_map([], |row| {
             let id: String = row.get(0)?;
             let connection: Option<String> = row.get(1)?;
-            Ok((id, connection, row.get(2)?, row.get(3)?, row.get(4)?))
+            Ok((
+                id,
+                connection,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, connection, database, name, sql) = row?;
+            let (id, connection, database, folder, name, sql) = row?;
             // A row with a malformed id cannot be addressed; skip it.
             let Some(id) = parse_id(id) else { continue };
             out.push(SavedQuery {
                 id: QueryId(id),
                 connection: connection.and_then(parse_id).map(ConnectionId),
                 database,
+                folder,
                 name,
                 sql,
             });
@@ -304,11 +308,12 @@ impl Store {
         let now = now();
         self.db.execute(
             "INSERT INTO saved_queries
-               (id, connection_id, database_name, name, sql, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+               (id, connection_id, database_name, folder, name, sql, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
              ON CONFLICT (id) DO UPDATE SET
                connection_id = excluded.connection_id,
                database_name = excluded.database_name,
+               folder = excluded.folder,
                name = excluded.name,
                sql = excluded.sql,
                updated_at = excluded.updated_at",
@@ -316,6 +321,7 @@ impl Store {
                 query.id.to_string(),
                 query.connection.map(|id| id.to_string()),
                 query.database,
+                query.folder,
                 query.name,
                 query.sql,
                 now
@@ -436,13 +442,13 @@ mod tests {
             executed_at: 0,
         };
         store
-            .add_history(&entry("SELECT 1", HistoryStatus::Ok))
+            .add_history(&entry("SELECT 1", HistoryStatus::Ok), 10)
             .unwrap();
         store
-            .add_history(&entry("select * from users", HistoryStatus::Error))
+            .add_history(&entry("select * from users", HistoryStatus::Error), 10)
             .unwrap();
         store
-            .add_history(&entry("SELECT 100%_done", HistoryStatus::Cancelled))
+            .add_history(&entry("SELECT 100%_done", HistoryStatus::Cancelled), 10)
             .unwrap();
 
         let all = store.history("", 10).unwrap();
@@ -461,6 +467,16 @@ mod tests {
             "wildcards are literal"
         );
         assert_eq!(store.history("select", 2).unwrap().len(), 2);
+
+        // Past `keep`, the oldest go.
+        store
+            .add_history(&entry("SELECT 4", HistoryStatus::Ok), 2)
+            .unwrap();
+        let kept = store.history("", 10).unwrap();
+        assert_eq!(
+            kept.iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(),
+            ["SELECT 4", "SELECT 100%_done"]
+        );
     }
 
     #[test]
@@ -472,6 +488,7 @@ mod tests {
             id: QueryId::new(),
             connection: Some(config.id),
             database: Some("app".into()),
+            folder: Some("reports".into()),
             name: "report".into(),
             sql: "SELECT 1".into(),
         };
@@ -479,6 +496,7 @@ mod tests {
             id: QueryId::new(),
             connection: None,
             database: None,
+            folder: None,
             name: "Adhoc".into(),
             sql: "SELECT 2".into(),
         };

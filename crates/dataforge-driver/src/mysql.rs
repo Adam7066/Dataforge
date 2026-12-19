@@ -369,6 +369,9 @@ impl QueryConn {
             });
         }
 
+        if let Some(table) = single_table(&columns) {
+            let _ = events.send(QueryEvent::Source(table));
+        }
         let mut sender = RowSender::new(events, limit);
         sender.columns(
             columns
@@ -419,6 +422,24 @@ impl QueryConn {
             truncated,
         })
     }
+}
+
+/// The one table all of a result's table columns come from, if there is one.
+/// Computed columns name no original table.
+fn single_table(columns: &[mysql_async::Column]) -> Option<TableRef> {
+    let mut tables = columns
+        .iter()
+        .filter(|column| !column.org_table_ref().is_empty())
+        .map(|column| (column.schema_ref(), column.org_table_ref()));
+    let first = tables.next()?;
+    if first.0.is_empty() || !tables.all(|table| table == first) {
+        return None;
+    }
+    Some(TableRef {
+        database: String::from_utf8_lossy(first.0).into_owned(),
+        schema: None,
+        name: String::from_utf8_lossy(first.1).into_owned(),
+    })
 }
 
 /// Stop the statement connection `id` is running.

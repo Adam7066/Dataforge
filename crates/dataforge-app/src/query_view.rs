@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use dataforge_core::{ConnectionConfig, ConnectionId, DbKind, QueryId, SavedQuery};
 use dataforge_driver::{
-    Canceller, DriverError, Outcome, QueryConnection, QueryEvent, ResultColumn, Session,
+    Canceller, DriverError, Outcome, QueryConnection, QueryEvent, ResultColumn, Session, TableRef,
     sql::{self, Risk},
 };
 use dataforge_store::{HistoryEntry, HistoryStatus};
@@ -44,9 +44,6 @@ actions!(query, [RunStatement, RunAll, CancelQuery, SaveQuery]);
 
 const CONTEXT: &str = "QueryView";
 
-/// Rows kept per result; the server is stopped past this.
-pub const ROW_LIMIT: usize = 10_000;
-
 pub fn init(cx: &mut App) {
     // The editor binds Cmd-Enter and Cmd-. itself; a binding on the editor
     // inside a query tab, added later, takes precedence over those.
@@ -67,6 +64,8 @@ pub enum QueryViewEvent {
     TargetChanged,
     /// The text, or whether it is saved, changed.
     Edited,
+    /// The result shown, or the table it comes from, changed.
+    ResultChanged,
 }
 
 /// What runs after a query is saved.
@@ -122,6 +121,8 @@ struct StatementResult {
     sql: String,
     state: StatementState,
     columns: Option<Vec<ResultColumn>>,
+    /// The table the rows come from, when they all come from one.
+    source: Option<TableRef>,
     grid: Option<Grid>,
     started: Option<Instant>,
     elapsed: Option<Duration>,
@@ -134,6 +135,7 @@ impl StatementResult {
             sql,
             state: StatementState::Waiting,
             columns: None,
+            source: None,
             grid: None,
             started: None,
             elapsed: None,
@@ -332,6 +334,7 @@ impl QueryView {
                                 id: QueryId::new(),
                                 connection: view.connection,
                                 database: view.database.as_ref().map(ToString::to_string),
+                                folder: None,
                                 name,
                                 sql: view.editor.read(cx).value().to_string(),
                             };
@@ -387,6 +390,11 @@ impl QueryView {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// The table the result on show comes from, when it comes from one.
+    pub fn source(&self) -> Option<&TableRef> {
+        self.results.get(self.active_result)?.source.as_ref()
     }
 
     pub fn editor(&self) -> &Entity<EditorState> {
@@ -589,6 +597,7 @@ impl QueryView {
             .filter(|live| live.target == target)
             .map(|live| live.conn.clone());
         let canceller = existing.as_ref().map(|conn| conn.canceller());
+        let row_limit = crate::settings::get(cx).row_limit;
 
         let task = cx.spawn_in(window, async move |this, cx| {
             let conn = match existing {
@@ -664,7 +673,7 @@ impl QueryView {
                 let job = runtime::spawn({
                     let conn = conn.clone();
                     let statement = statement.clone();
-                    async move { conn.run(&statement, ROW_LIMIT, &events).await }
+                    async move { conn.run(&statement, row_limit, &events).await }
                 });
                 while let Some(event) = received.recv().await {
                     let applied = this.update_in(cx, |this, window, cx| {
@@ -740,6 +749,7 @@ impl QueryView {
                     .iter()
                     .position(StatementResult::is_problem)
                     .unwrap_or(0);
+                cx.emit(QueryViewEvent::ResultChanged);
                 cx.notify();
             })
             .ok();
@@ -781,6 +791,12 @@ impl QueryView {
                 result.columns = Some(columns);
                 result.grid = Some(grid);
                 result._details = Some(details);
+            }
+            QueryEvent::Source(table) => {
+                self.results[ix].source = Some(table);
+                if ix == self.active_result {
+                    cx.emit(QueryViewEvent::ResultChanged);
+                }
             }
             QueryEvent::Rows(rows) => {
                 let result = &self.results[ix];
@@ -989,6 +1005,7 @@ impl QueryView {
                 .selected_index(self.active_result)
                 .on_click(cx.listener(|this, ix: &usize, _, cx| {
                     this.active_result = *ix;
+                    cx.emit(QueryViewEvent::ResultChanged);
                     cx.notify();
                 }))
                 .children(self.results.iter().enumerate().map(|(ix, result)| {
