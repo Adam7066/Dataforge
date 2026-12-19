@@ -10,8 +10,7 @@ use dataforge_driver::{TableKind, TableRef, quote};
 use dataforge_store::Store;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, ThemeMode, ThemeRegistry,
-    WindowExt as _,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, ThemeRegistry, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
@@ -51,7 +50,6 @@ actions!(
         ShowHistory,
         ShowPalette,
         CloseTab,
-        ToggleTheme,
         ShowSettings
     ]
 );
@@ -72,6 +70,9 @@ struct Layout {
     inspector_visible: bool,
     navigator_width: f32,
     inspector_width: f32,
+    /// The theme switch of earlier versions, read once to carry it over to
+    /// the appearance setting.
+    #[serde(default, skip_serializing)]
     dark: bool,
     /// Rows per page in table tabs.
     #[serde(default = "default_page_size")]
@@ -121,6 +122,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!(","), ShowSettings, Some(CONTEXT)),
     ]);
     crate::query_view::init(cx);
+    crate::table_view::init(cx);
     install_themes(cx);
 }
 
@@ -208,10 +210,15 @@ impl Workspace {
 
         let layout: Layout = load_value(&store, LAYOUT_KEY);
         settings::load(&store, cx);
+        settings::migrate_appearance(layout.dark, cx);
+        settings::apply_appearance(window, cx);
         cx.set_global(PageSize(layout.page_size));
-        if layout.dark {
-            Theme::change(ThemeMode::Dark, Some(window), cx);
-        }
+        // Follow the system's light and dark when the setting says to.
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            if settings::appearance(cx) == settings::Appearance::System {
+                settings::apply_appearance(window, cx);
+            }
+        });
 
         let resized = cx.subscribe(&columns, |this, columns, _: &ResizablePanelEvent, cx| {
             // A hidden column measures zero; keep its last width.
@@ -278,7 +285,7 @@ impl Workspace {
             quitting: false,
             next_query: 1,
             io_status: "I/O 啟動中…".into(),
-            _subscriptions: vec![navigation, resized],
+            _subscriptions: vec![navigation, resized, appearance],
         };
         this.check_io_runtime(cx);
         // Closing the window quits, so it asks about unsaved queries first.
@@ -630,7 +637,7 @@ impl Workspace {
             inspector_visible: self.inspector_visible,
             navigator_width: f32::from(self.navigator_width),
             inspector_width: f32::from(self.inspector_width),
-            dark: cx.theme().mode.is_dark(),
+            dark: false,
             page_size: table_view::page_size(cx),
         };
         let json = serde_json::to_string(&layout);
@@ -981,7 +988,6 @@ impl Workspace {
                 PaletteCommand::ToggleInspector => {
                     self.toggle_inspector(&ToggleInspector, window, cx)
                 }
-                PaletteCommand::ToggleTheme => self.toggle_theme(&ToggleTheme, window, cx),
                 PaletteCommand::ShowSettings => self.show_settings(&ShowSettings, window, cx),
             },
         }
@@ -989,16 +995,6 @@ impl Workspace {
 
     fn show_settings(&mut self, _: &ShowSettings, window: &mut Window, cx: &mut Context<Self>) {
         settings::open(self.store.clone(), window, cx);
-    }
-
-    fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = if cx.theme().mode.is_dark() {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        Theme::change(mode, Some(window), cx);
-        self.schedule_save(cx);
     }
 
     /// Close a tab, asking first if it holds an unsaved query.
@@ -1150,7 +1146,6 @@ impl Workspace {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.theme().mode.is_dark();
         h_flex()
             .px_2()
             .py_1()
@@ -1219,15 +1214,6 @@ impl Workspace {
                             .tooltip_with_action("設定", &ShowSettings, Some(CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_settings(&ShowSettings, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("toggle-theme")
-                            .ghost()
-                            .icon(if dark { IconName::Sun } else { IconName::Moon })
-                            .tooltip(if dark { "淺色主題" } else { "深色主題" })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_theme(&ToggleTheme, window, cx)
                             })),
                     ),
             )
@@ -1374,7 +1360,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_query))
             .on_action(cx.listener(Self::show_history))
             .on_action(cx.listener(Self::show_palette))
-            .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::show_settings))
             .size_full()
             .bg(cx.theme().background)

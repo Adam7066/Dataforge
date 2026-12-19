@@ -27,7 +27,6 @@ pub enum PaletteCommand {
     ShowHistory,
     ToggleNavigator,
     ToggleInspector,
-    ToggleTheme,
     ShowSettings,
 }
 
@@ -163,11 +162,6 @@ impl Palette {
                 IconName::PanelRight,
                 "切換右欄",
                 PaletteCommand::ToggleInspector,
-            ),
-            (
-                IconName::Moon,
-                "切換深色／淺色主題",
-                PaletteCommand::ToggleTheme,
             ),
             (IconName::Settings, "設定", PaletteCommand::ShowSettings),
         ]

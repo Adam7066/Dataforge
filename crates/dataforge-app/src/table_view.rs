@@ -1,30 +1,50 @@
 //! A tab in the middle column showing one table's rows, a page at a time.
 //!
-//! Sorting, filtering, and paging all happen on the server: clicking a
-//! header re-queries with `ORDER BY`, the filter box is the `WHERE` clause,
-//! and only one page is held in memory.
+//! Filtering, sorting, and paging happen on the server: the conditions
+//! panel holds the `WHERE` and `ORDER BY` clauses (a header click writes the
+//! latter), and only one page is held in memory. The columns panel hides
+//! columns of the page already fetched.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dataforge_core::ConnectionId;
-use dataforge_driver::{FetchOptions, SortOrder, TableKind, TableRef};
+use dataforge_driver::{FetchOptions, SortOrder, TableKind, TableRef, order_by, select_sql};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     spinner::Spinner,
     table::DataTable,
+    tooltip::Tooltip,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::catalog::{Catalog, Fetch};
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
 use crate::runtime;
+
+actions!(table_view, [ApplyConditions]);
+
+const CONDITIONS_CONTEXT: &str = "TableConditions";
+
+pub fn init(cx: &mut App) {
+    // The editors bind Cmd-Enter themselves; a binding inside the
+    // conditions panel takes precedence.
+    cx.bind_keys([KeyBinding::new(
+        shortcut!("enter"),
+        ApplyConditions,
+        Some("TableConditions > Input"),
+    )]);
+}
 
 /// The page sizes offered in the footer.
 pub const PAGE_SIZES: [u64; 6] = [50, 100, 500, 1000, 5000, 10_000];
@@ -66,9 +86,24 @@ pub struct TableView {
     connection: ConnectionId,
     table: TableRef,
     kind: TableKind,
-    filter: Entity<InputState>,
+    filter: Entity<EditorState>,
+    order: Entity<EditorState>,
     applied_filter: Option<String>,
+    applied_order: Option<String>,
+    /// The header sort the applied `ORDER BY` came from, if it did.
     sort: Option<(String, SortOrder)>,
+    show_conditions: bool,
+    show_columns: bool,
+    /// Narrows the columns panel to names containing it.
+    column_search: Entity<InputState>,
+    /// The statement the page on screen was fetched with.
+    sql: Option<SharedString>,
+    /// Heights of the filter and sort editors.
+    /// Created when the panel is first shown, so the panels start at their
+    /// own sizes; a group that starts hidden sizes them as small as it can.
+    conditions_split: Option<Entity<ResizableState>>,
+    /// Width of the columns panel.
+    columns_split: Option<Entity<ResizableState>>,
     page: u64,
     page_size: u64,
     grid: Grid,
@@ -89,19 +124,32 @@ impl TableView {
         cx: &mut Context<Self>,
     ) -> Self {
         let view = cx.entity().downgrade();
-        let on_sort: result_grid::SortHandler = Rc::new(move |sort, cx| {
-            view.update(cx, |view, cx| view.set_sort(sort, cx)).ok();
+        let on_sort: result_grid::SortHandler = Rc::new(move |sort, window, cx| {
+            view.update(cx, |view, cx| view.set_sort(sort, window, cx))
+                .ok();
         });
         let mut rows = ResultRows::new(Sorting::Server(on_sort), "沒有符合的資料");
         rows.set_loading(true);
         let grid = result_grid::new_grid(rows, window, cx);
         let cells = result_grid::show_details_on_double_click(&grid, window, cx);
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("篩選條件，例如 id > 100，按 Enter 套用")
+        let editor = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("sql")
+                    .line_number(false)
+                    .placeholder(placeholder)
+            })
+        };
+        let filter = editor("例如 id > 100 AND status = 'paid'", window, cx);
+        let order = editor("例如 created_at DESC, id", window, cx);
+        let column_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("搜尋欄位")
+                .clean_on_escape()
         });
-        let apply = cx.subscribe(&filter, |this, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.apply_filter(cx);
+        let searched = cx.subscribe(&column_search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
         });
         let estimates = cx.observe(&catalog, |_, _, cx| cx.notify());
@@ -115,8 +163,16 @@ impl TableView {
             table,
             kind,
             filter,
+            order,
             applied_filter: None,
+            applied_order: None,
             sort: None,
+            show_conditions: false,
+            show_columns: false,
+            column_search,
+            sql: None,
+            conditions_split: None,
+            columns_split: None,
             page: 0,
             page_size: page_size(cx),
             grid,
@@ -124,7 +180,7 @@ impl TableView {
             total: Total::Unknown,
             _load: Task::ready(()),
             _count: Task::ready(()),
-            _subscriptions: vec![apply, estimates, cells],
+            _subscriptions: vec![estimates, cells, searched],
         };
         this.reload(cx);
         this
@@ -159,9 +215,10 @@ impl TableView {
         let options = FetchOptions {
             limit: self.page_size,
             offset: self.page * self.page_size,
-            order_by: self.sort.clone(),
+            order_by: self.applied_order.clone(),
             filter: self.applied_filter.clone(),
         };
+        self.sql = Some(select_sql(session.kind(), &self.table, &options).into());
         let table = self.table.clone();
         let sort = self.sort.clone();
         let started = Instant::now();
@@ -193,18 +250,57 @@ impl TableView {
         });
     }
 
-    fn set_sort(&mut self, sort: Option<(String, SortOrder)>, cx: &mut Context<Self>) {
+    /// A header's sort button: write its `ORDER BY` and apply it.
+    fn set_sort(
+        &mut self,
+        sort: Option<(String, SortOrder)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match (&sort, self.catalog.read(cx).session(self.connection)) {
+            (Some((column, direction)), Some(session)) => {
+                order_by(session.kind(), column, *direction)
+            }
+            _ => String::new(),
+        };
+        self.order
+            .update(cx, |order, cx| order.set_value(text.clone(), window, cx));
+        self.applied_order = typed(&text);
         self.sort = sort;
         self.page = 0;
         self.reload(cx);
     }
 
-    fn apply_filter(&mut self, cx: &mut Context<Self>) {
-        let text = self.filter.read(cx).value().trim().to_owned();
-        self.applied_filter = Some(text).filter(|t| !t.is_empty());
+    fn on_apply_conditions(&mut self, _: &ApplyConditions, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply_conditions(cx);
+    }
+
+    /// Apply what the `WHERE` and `ORDER BY` editors hold.
+    fn apply_conditions(&mut self, cx: &mut Context<Self>) {
+        let filter = typed(&self.filter.read(cx).value());
+        let order = typed(&self.order.read(cx).value());
+        if filter != self.applied_filter {
+            self.applied_filter = filter;
+            self.total = Total::Unknown;
+        }
+        if order != self.applied_order {
+            // A typed order no longer matches the header that wrote it.
+            self.applied_order = order;
+            self.sort = None;
+        }
         self.page = 0;
-        self.total = Total::Unknown;
         self.reload(cx);
+    }
+
+    fn clear_conditions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for editor in [&self.filter, &self.order] {
+            editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+        }
+        self.apply_conditions(cx);
+    }
+
+    fn conditions_applied(&self) -> bool {
+        self.applied_filter.is_some() || self.applied_order.is_some()
     }
 
     /// Re-read the page, the row count, and the table's structure.
@@ -284,24 +380,119 @@ impl TableView {
         }
     }
 
+    fn toggle_conditions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_conditions = !self.show_conditions;
+        if self.show_conditions {
+            self.conditions_split
+                .get_or_insert_with(|| cx.new(|_| ResizableState::default()));
+            self.filter
+                .update(cx, |filter, cx| filter.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn toggle_columns(&mut self, cx: &mut Context<Self>) {
+        self.show_columns = !self.show_columns;
+        if self.show_columns {
+            self.columns_split
+                .get_or_insert_with(|| cx.new(|_| ResizableState::default()));
+        }
+        cx.notify();
+    }
+
+    /// Show or hide columns of the rows already fetched.
+    fn update_hidden(
+        &mut self,
+        change: impl FnOnce(&mut HashSet<String>, &ResultRows),
+        cx: &mut Context<Self>,
+    ) {
+        self.grid.update(cx, |grid, cx| {
+            let rows = grid.delegate();
+            let mut hidden: HashSet<String> = rows
+                .columns()
+                .iter()
+                .filter(|c| rows.is_hidden(&c.name))
+                .map(|c| c.name.clone())
+                .collect();
+            change(&mut hidden, rows);
+            grid.delegate_mut().set_hidden(hidden);
+            grid.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    fn set_column_shown(&mut self, column: String, shown: bool, cx: &mut Context<Self>) {
+        self.update_hidden(
+            |hidden, _| {
+                if shown {
+                    hidden.remove(&column);
+                } else {
+                    hidden.insert(column);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn set_all_columns_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.update_hidden(
+            |hidden, rows| {
+                hidden.clear();
+                if !shown {
+                    hidden.extend(rows.columns().iter().map(|c| c.name.clone()));
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Columns shown and in all, once a page has arrived.
+    fn column_counts(&self, cx: &App) -> (usize, usize) {
+        let rows = self.grid.read(cx).delegate();
+        let all = rows.columns().len();
+        let hidden = rows
+            .columns()
+            .iter()
+            .filter(|c| rows.is_hidden(&c.name))
+            .count();
+        (all - hidden, all)
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let conditions = if self.conditions_applied() {
+            "篩選與排序（已套用）"
+        } else {
+            "篩選與排序"
+        };
         h_flex()
-            .gap_2()
+            .gap_1()
             .px_2()
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("WHERE"),
+                Button::new("table-conditions")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Funnel)
+                    .label(conditions)
+                    .selected(self.show_conditions)
+                    .tooltip("以 WHERE 篩選、以 ORDER BY 排序")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_conditions(window, cx)),
+                    ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.filter).id("table-filter").small()),
+                Button::new("table-columns")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Columns3)
+                    .label("欄位")
+                    .selected(self.show_columns)
+                    .tooltip("選擇要顯示的欄位")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_columns(cx))),
             )
+            .child(div().flex_1())
             .child(
                 Button::new("table-refresh")
                     .ghost()
@@ -310,6 +501,199 @@ impl TableView {
                     .tooltip("重新整理")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
+    }
+
+    /// One condition editor under a header naming its clause.
+    fn render_condition(
+        &self,
+        title: &'static str,
+        editor: &Entity<EditorState>,
+        actions: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .size_full()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .h(px(28.))
+                    .flex_none()
+                    .bg(cx.theme().muted)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(title)
+                    .child(div().flex_1())
+                    .children(actions),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .key_context(CONDITIONS_CONTEXT)
+                    .on_action(cx.listener(Self::on_apply_conditions))
+                    .child(
+                        Editor::new(editor)
+                            .bordered(false)
+                            .h_full()
+                            .aria_label(title),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_condition_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .gap_1()
+            .child(
+                Button::new("table-clear-conditions")
+                    .ghost()
+                    .xsmall()
+                    .label("清除")
+                    .disabled(!self.conditions_applied())
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_conditions(window, cx))),
+            )
+            .child(
+                Button::new("table-apply-conditions")
+                    .primary()
+                    .xsmall()
+                    .label("套用")
+                    .tooltip("套用篩選與排序（⌘↩）")
+                    .on_click(cx.listener(|this, _, _, cx| this.apply_conditions(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The fetched columns by name, each with a checkbox, under one that
+    /// checks or unchecks them all.
+    fn render_columns(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (shown, all) = self.column_counts(cx);
+        let panel = v_flex().size_full();
+        if all == 0 {
+            let status = match &self.state {
+                PageState::Loading => h_flex()
+                    .gap_1()
+                    .child(Spinner::new().xsmall())
+                    .child("載入欄位…")
+                    .into_any_element(),
+                _ => div().child("沒有欄位").into_any_element(),
+            };
+            return panel
+                .child(div().p_2().text_xs().text_color(muted).child(status))
+                .into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        let header = h_flex()
+            .gap_2()
+            .px_2()
+            .h(px(28.))
+            .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Checkbox::new("table-columns-all")
+                    .small()
+                    .label("全部欄位")
+                    .checked(shown == all)
+                    .indeterminate(shown > 0 && shown < all)
+                    .on_click({
+                        let view = view.clone();
+                        move |checked, _, cx| {
+                            view.update(cx, |view, cx| view.set_all_columns_shown(*checked, cx))
+                                .ok();
+                        }
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("{shown}/{all}")),
+            );
+        let search = self.column_search.read(cx).value().trim().to_lowercase();
+        let rows = self.grid.read(cx).delegate();
+        let items: Vec<_> = rows
+            .columns()
+            .iter()
+            .filter(|column| search.is_empty() || column.name.to_lowercase().contains(&search))
+            .map(|column| {
+                let name = column.name.clone();
+                let shown = !rows.is_hidden(&name);
+                let view = view.clone();
+                // The name sits beside the checkbox rather than in its label,
+                // which would be cut to the panel's width instead of letting
+                // the list scroll; a click anywhere on the row toggles it.
+                h_flex()
+                    .id(SharedString::from(format!("table-column-{name}")))
+                    .flex_none()
+                    .gap_2()
+                    .px_2()
+                    .py_0p5()
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .child(
+                        Checkbox::new(SharedString::from(format!("table-column-check-{name}")))
+                            .small()
+                            .checked(shown)
+                            .accessibility_label(name.clone()),
+                    )
+                    .child(name.clone())
+                    .on_click(move |_, _, cx| {
+                        let name = name.clone();
+                        view.update(cx, |view, cx| view.set_column_shown(name, !shown, cx))
+                            .ok();
+                    })
+            })
+            .collect();
+        let empty = items.is_empty();
+        panel
+            .child(header)
+            .child(
+                // A row so the list takes its widest name's width and
+                // scrolls sideways when the panel is narrower.
+                h_flex()
+                    .id("table-column-list")
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .overflow_scroll()
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .min_w_full()
+                            .py_1()
+                            .children(items)
+                            .when(empty, |this| {
+                                this.child(
+                                    div()
+                                        .px_2()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child("沒有符合的欄位"),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Input::new(&self.column_search)
+                            .id("table-column-search")
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).small()),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -391,7 +775,19 @@ impl TableView {
             .child(div().id("table-range").child(range))
             .child(div().min_w_0().child(total))
             .children(elapsed.map(|elapsed| format!("{} ms", elapsed.as_millis())))
-            .child(div().flex_1())
+            .child(
+                div()
+                    .id("table-sql")
+                    .flex_1()
+                    .min_w_0()
+                    .mx_4()
+                    .truncate()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .children(self.sql.as_deref().map(one_line))
+                    .when_some(self.sql.clone(), |this, sql| {
+                        this.tooltip(move |window, cx| Tooltip::new(sql.clone()).build(window, cx))
+                    }),
+            )
             .child(
                 Button::new("table-page-size")
                     .ghost()
@@ -473,6 +869,7 @@ impl TableView {
 
 impl Render for TableView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (shown, all) = self.column_counts(cx);
         let body = match &self.state {
             PageState::Failed(err) => v_flex()
                 .id("table-error")
@@ -483,15 +880,72 @@ impl Render for TableView {
                 .child(div().text_color(cx.theme().danger).child("無法載入資料"))
                 .child(div().child(err.clone()))
                 .into_any_element(),
+            _ if all > 0 && shown == 0 => div()
+                .id("table-no-columns")
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("沒有勾選任何欄位，請在左側選擇要顯示的欄位")
+                .into_any_element(),
             _ => DataTable::new(&self.grid)
                 .stripe(true)
                 .bordered(false)
                 .into_any_element(),
         };
+        let actions = self.render_condition_actions(cx);
+        let filter = self.render_condition("篩選（WHERE）", &self.filter, Some(actions), cx);
+        let order = self.render_condition("排序（ORDER BY）", &self.order, None, cx);
+        let columns = self.render_columns(cx);
+        let data = match &self.columns_split {
+            Some(split) => h_resizable("table-columns-split")
+                .with_state(split)
+                .child(
+                    resizable_panel()
+                        .visible(self.show_columns)
+                        .size(px(200.))
+                        .size_range(px(120.)..px(480.))
+                        .child(columns),
+                )
+                .child(resizable_panel().child(body))
+                .into_any_element(),
+            None => body,
+        };
+        let main = match &self.conditions_split {
+            Some(split) => v_resizable("table-conditions-split")
+                .with_state(split)
+                .child(
+                    resizable_panel()
+                        .visible(self.show_conditions)
+                        .size(px(140.))
+                        .size_range(px(56.)..Pixels::MAX)
+                        .child(filter),
+                )
+                .child(
+                    resizable_panel()
+                        .visible(self.show_conditions)
+                        .size(px(72.))
+                        .size_range(px(56.)..Pixels::MAX)
+                        .child(order),
+                )
+                .child(resizable_panel().child(data))
+                .into_any_element(),
+            None => data,
+        };
         v_flex()
             .size_full()
             .child(self.render_toolbar(cx))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(div().flex_1().min_h_0().child(main))
             .child(self.render_footer(cx))
     }
+}
+
+/// `sql` on one line, its runs of whitespace as single spaces.
+fn one_line(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A typed clause, unless it is blank.
+fn typed(text: &str) -> Option<String> {
+    Some(text.trim().to_owned()).filter(|t| !t.is_empty())
 }

@@ -3,6 +3,7 @@
 //! copy it or its row, and a dialog with the whole value.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use dataforge_driver::{Cell, ResultColumn, SortOrder};
@@ -150,7 +151,7 @@ fn compare(a: &Cell, b: &Cell, numeric: bool) -> Ordering {
     }
 }
 
-pub type SortHandler = Rc<dyn Fn(Option<(String, SortOrder)>, &mut App)>;
+pub type SortHandler = Rc<dyn Fn(Option<(String, SortOrder)>, &mut Window, &mut App)>;
 
 /// Who orders the rows when a header's sort button is pressed.
 pub enum Sorting {
@@ -163,6 +164,11 @@ pub enum Sorting {
 
 pub struct ResultRows {
     columns: Vec<ResultColumn>,
+    /// The columns drawn, as indexes into `columns`, in order.
+    shown: Vec<usize>,
+    /// Columns left out of `shown`, by name, so they stay hidden when new
+    /// rows arrive.
+    hidden: HashSet<String>,
     widths: Vec<Pixels>,
     rows: Vec<Box<[Cell]>>,
     /// The rows as they arrived, kept while a local sort reorders `rows`.
@@ -177,6 +183,8 @@ impl ResultRows {
     pub fn new(sorting: Sorting, empty_text: impl Into<SharedString>) -> Self {
         Self {
             columns: Vec::new(),
+            shown: Vec::new(),
+            hidden: HashSet::new(),
             widths: Vec::new(),
             rows: Vec::new(),
             arrival: None,
@@ -189,6 +197,28 @@ impl ResultRows {
 
     pub fn rows(&self) -> &[Box<[Cell]>] {
         &self.rows
+    }
+
+    /// Every column of the result, shown or not.
+    pub fn columns(&self) -> &[ResultColumn] {
+        &self.columns
+    }
+
+    pub fn is_hidden(&self, column: &str) -> bool {
+        self.hidden.contains(column)
+    }
+
+    /// Hide the columns named in `hidden` and show the rest, without asking
+    /// the server again.
+    pub fn set_hidden(&mut self, hidden: HashSet<String>) {
+        self.hidden = hidden;
+        self.update_shown();
+    }
+
+    fn update_shown(&mut self) {
+        self.shown = (0..self.columns.len())
+            .filter(|&ix| !self.hidden.contains(&self.columns[ix].name))
+            .collect();
     }
 
     pub fn set_loading(&mut self, loading: bool) {
@@ -208,6 +238,7 @@ impl ResultRows {
             .map(|(ix, column)| column_width(column, &rows, ix))
             .collect();
         self.columns = columns;
+        self.update_shown();
         self.rows = rows;
         self.arrival = None;
         self.sort = sort;
@@ -245,7 +276,19 @@ impl ResultRows {
         });
     }
 
+    /// `col` counts shown columns; this is its index in `columns`.
+    fn source(&self, col: usize) -> Option<usize> {
+        self.shown.get(col).copied()
+    }
+
+    /// The row's values in the shown columns.
+    fn shown_cells(&self, row: usize) -> Option<Vec<Cell>> {
+        let row = self.rows.get(row)?;
+        Some(self.shown.iter().map(|&ix| row[ix].clone()).collect())
+    }
+
     fn cell(&self, row: usize, col: usize) -> Option<(ResultColumn, Cell)> {
+        let col = self.source(col)?;
         Some((
             self.columns.get(col)?.clone(),
             self.rows.get(row)?.get(col)?.clone(),
@@ -255,7 +298,7 @@ impl ResultRows {
 
 impl TableDelegate for ResultRows {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
+        self.shown.len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -263,6 +306,7 @@ impl TableDelegate for ResultRows {
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
+        let ix = self.shown[ix];
         let info = &self.columns[ix];
         let mut column = Column::new(info.name.clone(), info.name.clone())
             .width(self.widths[ix])
@@ -285,10 +329,10 @@ impl TableDelegate for ResultRows {
         &mut self,
         ix: usize,
         sort: ColumnSort,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        let Some(column) = self.columns.get(ix) else {
+        let Some(column) = self.source(ix).and_then(|ix| self.columns.get(ix)) else {
             return;
         };
         let order = match sort {
@@ -302,7 +346,7 @@ impl TableDelegate for ResultRows {
                 let handler = handler.clone();
                 // The table is mid-update here; the owner re-queries and then
                 // updates the table, so it has to wait until this is over.
-                cx.defer(move |cx| handler(sort, cx));
+                window.defer(cx, move |window, cx| handler(sort, window, cx));
             }
             Sorting::Local => {
                 self.sort = sort;
@@ -319,7 +363,8 @@ impl TableDelegate for ResultRows {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let cell = &self.rows[row][col];
+        let source = self.shown[col];
+        let cell = &self.rows[row][source];
         let muted = cx.theme().muted_foreground;
         let grid = cx.entity().downgrade();
         // The table swallows right-clicks on selectable cells, so each cell
@@ -327,7 +372,7 @@ impl TableDelegate for ResultRows {
         div()
             .id(ElementId::NamedInteger(
                 "td".into(),
-                (row * self.columns.len() + col) as u64,
+                (row * self.columns.len() + source) as u64,
             ))
             .w_full()
             .truncate()
@@ -340,7 +385,7 @@ impl TableDelegate for ResultRows {
     }
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
-        self.rows.get(row)?.get(col).map(preview)
+        self.rows.get(row)?.get(self.source(col)?).map(preview)
     }
 
     fn render_empty(
@@ -410,7 +455,11 @@ fn cell_menu(
             }
         }))
         .item(item("複製整列（TSV）", |grid, row, _, _, cx| {
-            let line = grid.read(cx).delegate().rows.get(row).map(|r| tsv_line(r));
+            let line = grid
+                .read(cx)
+                .delegate()
+                .shown_cells(row)
+                .map(|cells| tsv_line(&cells));
             if let Some(line) = line {
                 cx.write_to_clipboard(ClipboardItem::new_string(line));
             }
@@ -475,9 +524,9 @@ pub fn show_cell(grid: &Grid, row: usize, col: usize, window: &mut Window, cx: &
 mod tests {
     use std::cmp::Ordering;
 
-    use dataforge_driver::Cell;
+    use dataforge_driver::{Cell, ResultColumn};
 
-    use super::{compare, group_digits, preview, tsv_line};
+    use super::{ResultRows, Sorting, compare, group_digits, preview, tsv_line};
 
     #[test]
     fn previews_fit_one_line() {
@@ -528,5 +577,33 @@ mod tests {
         assert_eq!(compare(&text("9"), &text("10"), true), Ordering::Less);
         assert_eq!(compare(&text("9"), &text("10"), false), Ordering::Greater);
         assert_eq!(compare(&Cell::Null, &text("1"), true), Ordering::Less);
+    }
+
+    #[test]
+    fn hidden_columns_stay_hidden_across_pages() {
+        let column = |name: &str| ResultColumn {
+            name: name.into(),
+            type_name: "text".into(),
+            numeric: false,
+        };
+        let row = |cells: &[&str]| -> Box<[Cell]> {
+            cells.iter().map(|c| Cell::Text((*c).into())).collect()
+        };
+        let mut rows = ResultRows::new(Sorting::Local, "");
+        rows.set_hidden(["b".to_owned()].into());
+        rows.replace(
+            vec![column("a"), column("b"), column("c")],
+            vec![row(&["1", "2", "3"])],
+            None,
+        );
+        assert_eq!(rows.shown, [0, 2]);
+        assert_eq!(rows.cell(0, 1).unwrap().0.name, "c");
+        assert_eq!(
+            rows.shown_cells(0).unwrap(),
+            [Cell::Text("1".into()), Cell::Text("3".into())]
+        );
+
+        rows.set_hidden(Default::default());
+        assert_eq!(rows.shown, [0, 1, 2]);
     }
 }

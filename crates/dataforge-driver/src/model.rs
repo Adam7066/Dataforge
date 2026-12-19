@@ -89,7 +89,9 @@ pub enum SortOrder {
 pub struct FetchOptions {
     pub limit: u64,
     pub offset: u64,
-    pub order_by: Option<(String, SortOrder)>,
+    /// The `ORDER BY` list, used as typed, e.g. `created_at DESC, id`.
+    /// [`order_by`] builds one for a single column.
+    pub order_by: Option<String>,
     /// A boolean SQL expression, used as typed as the `WHERE` clause.
     pub filter: Option<String>,
 }
@@ -105,16 +107,23 @@ impl Default for FetchOptions {
     }
 }
 
-/// `SELECT * FROM table [WHERE …] [ORDER BY …] LIMIT … OFFSET …`.
-pub(crate) fn select_sql(kind: DbKind, table: &TableRef, options: &FetchOptions) -> String {
+/// An `ORDER BY` list sorting by the one column `column`.
+pub fn order_by(kind: DbKind, column: &str, order: SortOrder) -> String {
+    let direction = match order {
+        SortOrder::Ascending => "ASC",
+        SortOrder::Descending => "DESC",
+    };
+    format!("{} {direction}", quote(kind, column))
+}
+
+/// `SELECT * FROM table [WHERE …] [ORDER BY …] LIMIT … OFFSET …`, the
+/// statement a table page is fetched with.
+pub fn select_sql(kind: DbKind, table: &TableRef, options: &FetchOptions) -> String {
     let mut sql = format!("SELECT * FROM {}", table.qualified(kind));
     push_filter(&mut sql, options.filter.as_deref());
-    if let Some((column, order)) = &options.order_by {
-        let direction = match order {
-            SortOrder::Ascending => "ASC",
-            SortOrder::Descending => "DESC",
-        };
-        sql.push_str(&format!(" ORDER BY {} {direction}", quote(kind, column)));
+    if let Some(order) = typed(options.order_by.as_deref()) {
+        // On its own line so a trailing `--` comment cannot swallow LIMIT.
+        sql.push_str(&format!(" ORDER BY {order}\n"));
     }
     sql.push_str(&format!(
         " LIMIT {} OFFSET {}",
@@ -130,8 +139,13 @@ pub(crate) fn count_sql(kind: DbKind, table: &TableRef, filter: Option<&str>) ->
     sql
 }
 
+/// A typed clause, unless it is blank.
+fn typed(clause: Option<&str>) -> Option<&str> {
+    clause.map(str::trim).filter(|c| !c.is_empty())
+}
+
 fn push_filter(sql: &mut String, filter: Option<&str>) {
-    if let Some(filter) = filter.map(str::trim).filter(|f| !f.is_empty()) {
+    if let Some(filter) = typed(filter) {
         // On its own line so a trailing `--` comment cannot swallow the rest.
         sql.push_str(&format!(" WHERE ({filter}\n)"));
     }
@@ -213,15 +227,29 @@ mod tests {
         let options = FetchOptions {
             limit: 100,
             offset: 200,
-            order_by: Some(("created_at".into(), SortOrder::Descending)),
+            order_by: Some(order_by(
+                DbKind::Postgres,
+                "created_at",
+                SortOrder::Descending,
+            )),
             filter: Some(" id > 5 -- recent ".into()),
         };
         assert_eq!(
             select_sql(DbKind::Postgres, &users(), &options),
             "SELECT * FROM \"public\".\"users\" WHERE (id > 5 -- recent\n) \
-             ORDER BY \"created_at\" DESC LIMIT 100 OFFSET 200"
+             ORDER BY \"created_at\" DESC\n LIMIT 100 OFFSET 200"
+        );
+        let typed = FetchOptions {
+            order_by: Some(" name, id DESC -- typed ".into()),
+            ..FetchOptions::default()
+        };
+        assert_eq!(
+            select_sql(DbKind::MySql, &users(), &typed),
+            "SELECT * FROM `app`.`users` \
+             ORDER BY name, id DESC -- typed\n LIMIT 1000 OFFSET 0"
         );
         let blank = FetchOptions {
+            order_by: Some(" ".into()),
             filter: Some("  ".into()),
             ..FetchOptions::default()
         };

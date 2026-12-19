@@ -8,7 +8,7 @@ use gpui_kit::*;
 use crate::query_view::{CancelQuery, RunAll, RunStatement, SaveQuery};
 use crate::workspace::{
     self, CloseTab, NewConnection, NewQuery, ShowHistory, ShowPalette, ShowSettings,
-    ToggleInspector, ToggleNavigator, ToggleTheme,
+    ToggleInspector, ToggleNavigator,
 };
 
 actions!(dataforge, [Quit, Hide, HideOthers, ShowAll]);
@@ -60,8 +60,6 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("切換左欄", ToggleNavigator),
             MenuItem::action("切換右欄", ToggleInspector),
-            MenuItem::separator(),
-            MenuItem::action("切換深色主題", ToggleTheme),
         ]),
         Menu::new("查詢").items([
             MenuItem::action("執行語句", RunStatement),

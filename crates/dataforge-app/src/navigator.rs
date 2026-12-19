@@ -695,7 +695,14 @@ impl Navigator {
             return;
         };
         match &node.row {
-            Row::Connection(connection) => self.ensure_connected(*connection, window, cx),
+            Row::Connection(connection) => {
+                let connection = *connection;
+                self.ensure_connected(connection, window, cx);
+                // Its rows may have been built while it was collapsed, so
+                // build them now; a connection still being opened shows as
+                // loading until the catalog changes.
+                self.rebuild(cx);
+            }
             Row::Database { key, .. } | Row::Schema { key, .. } => {
                 let key = key.clone();
                 let stale = matches!(

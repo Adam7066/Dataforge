@@ -2,7 +2,7 @@
 //! Like `connect.rs`, they only run when `DATAFORGE_TEST_DB=1` is set.
 
 use dataforge_core::{ConnectionConfig, DbKind, SslMode};
-use dataforge_driver::{Cell, FetchOptions, Session, SortOrder, TableKind, TableRef};
+use dataforge_driver::{Cell, FetchOptions, Session, SortOrder, TableKind, TableRef, order_by};
 
 fn enabled() -> bool {
     std::env::var_os("DATAFORGE_TEST_DB").is_some()
@@ -56,7 +56,7 @@ async fn postgres_pages_sorts_and_filters_rows() {
             &FetchOptions {
                 limit: 3,
                 offset: 1,
-                order_by: Some(("id".into(), SortOrder::Ascending)),
+                order_by: Some(order_by(DbKind::Postgres, "id", SortOrder::Ascending)),
                 filter: None,
             },
         )
@@ -107,17 +107,31 @@ async fn postgres_pages_sorts_and_filters_rows() {
             &users,
             &FetchOptions {
                 limit: 1,
-                order_by: Some(("id".into(), SortOrder::Descending)),
+                order_by: Some(order_by(DbKind::Postgres, "id", SortOrder::Descending)),
                 ..FetchOptions::default()
             },
         )
         .await
         .unwrap();
     assert_eq!(text(&newest.rows[0][0]), "50001");
+
+    let typed = session
+        .fetch_table(
+            &users,
+            &FetchOptions {
+                limit: 2,
+                order_by: Some("email IS NULL DESC,\nid -- missing email first".into()),
+                ..FetchOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(text(&typed.rows[0][1]), "no email");
+    assert_eq!(text(&typed.rows[1][0]), "1");
 }
 
 #[tokio::test]
-async fn a_filter_cannot_smuggle_in_a_second_statement() {
+async fn a_filter_or_order_cannot_smuggle_in_a_second_statement() {
     if !enabled() {
         return;
     }
@@ -139,6 +153,14 @@ async fn a_filter_cannot_smuggle_in_a_second_statement() {
                 .count_rows(&table, evil.filter.as_deref())
                 .await
                 .is_err()
+        );
+        let evil = FetchOptions {
+            order_by: Some("1; DELETE FROM orders; SELECT 1".into()),
+            ..FetchOptions::default()
+        };
+        assert!(
+            session.fetch_table(&table, &evil).await.is_err(),
+            "{kind:?}"
         );
     }
     let session = session(DbKind::Postgres, 5432).await;
@@ -268,7 +290,7 @@ async fn shows_data_and_structure(kind: DbKind, port: u16) {
         .fetch_table(
             &products,
             &FetchOptions {
-                order_by: Some(("sku".into(), SortOrder::Ascending)),
+                order_by: Some(order_by(kind, "sku", SortOrder::Ascending)),
                 ..FetchOptions::default()
             },
         )

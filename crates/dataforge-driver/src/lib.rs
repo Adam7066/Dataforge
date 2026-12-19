@@ -17,7 +17,7 @@ mod tls;
 
 pub use model::{
     Cell, ColumnInfo, FetchOptions, ForeignKeyInfo, IndexInfo, ResultColumn, ResultSet, SortOrder,
-    TableRef, TableStructure, quote,
+    TableRef, TableStructure, order_by, quote, select_sql,
 };
 pub use query::{Outcome, QueryEvent};
 

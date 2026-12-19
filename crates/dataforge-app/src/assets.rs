@@ -18,8 +18,6 @@ gpui_kit::assets::icon_assets!(
         Plus,
         PanelLeft,
         PanelRight,
-        Sun,
-        Moon,
         Layers,
         Eye,
         CircleAlert,
@@ -27,7 +25,9 @@ gpui_kit::assets::icon_assets!(
         Clock,
         SquarePen,
         ChevronFirst,
-        ChevronLast
+        ChevronLast,
+        Funnel,
+        Columns3
     ]
 );
 

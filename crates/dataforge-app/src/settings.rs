@@ -1,12 +1,13 @@
 //! App-wide preferences, kept in the local store and held as a global so any
-//! view reads them without a handle. Changes apply at once: the next query
-//! uses the new row limit, the next history entry trims to the new count.
+//! view reads them without a handle. Changes apply at once: the theme
+//! switches, the next query uses the new row limit, the next history entry
+//! trims to the new count.
 
 use std::sync::{Arc, Mutex};
 
 use dataforge_store::Store;
 use gpui_kit::component::{
-    IndexPath, WindowExt as _,
+    IndexPath, Theme, ThemeMode, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{Field, Form},
@@ -25,9 +26,34 @@ pub const ROW_LIMITS: [usize; 4] = [1_000, 10_000, 50_000, 100_000];
 /// History entry counts that can be kept.
 pub const HISTORY_LIMITS: [usize; 4] = [1_000, 5_000, 10_000, 50_000];
 
+/// Light or dark, or whichever the system uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    fn title(self) -> &'static str {
+        match self {
+            Appearance::System => "跟隨系統",
+            Appearance::Light => "淺色",
+            Appearance::Dark => "深色",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// `None` until chosen here; earlier versions kept a dark switch in the
+    /// window layout, which decides it until then.
+    pub appearance: Option<Appearance>,
     /// Rows kept per query result; the server is stopped past this.
     pub row_limit: usize,
     /// History entries kept; older ones go when new ones arrive.
@@ -37,6 +63,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            appearance: None,
             row_limit: 10_000,
             history_limit: 5_000,
         }
@@ -63,6 +90,35 @@ pub fn load(store: &Mutex<Store>, cx: &mut App) {
 
 pub fn get(cx: &App) -> Settings {
     cx.try_global::<Settings>().copied().unwrap_or_default()
+}
+
+/// The appearance in effect: the chosen one, or following the system.
+pub fn appearance(cx: &App) -> Appearance {
+    get(cx).appearance.unwrap_or_default()
+}
+
+/// Decide the appearance for a store that has not chosen one, from an older
+/// version's dark switch. Not written until the user picks one.
+pub fn migrate_appearance(was_dark: bool, cx: &mut App) {
+    let mut settings = get(cx);
+    if settings.appearance.is_none() {
+        settings.appearance = Some(if was_dark {
+            Appearance::Dark
+        } else {
+            Appearance::System
+        });
+        cx.set_global(settings);
+    }
+}
+
+/// Switch the theme to match the appearance setting and, when it follows
+/// the system, the window's current appearance.
+pub fn apply_appearance(window: &mut Window, cx: &mut App) {
+    match appearance(cx) {
+        Appearance::System => Theme::sync_system_appearance(Some(window), cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
 }
 
 /// Make `settings` current and write them off the UI thread.
@@ -101,6 +157,22 @@ impl Count {
     }
 }
 
+/// One appearance choice.
+#[derive(Clone)]
+struct AppearanceItem(Appearance);
+
+impl SelectItem for AppearanceItem {
+    type Value = Appearance;
+
+    fn title(&self) -> SharedString {
+        self.0.title().into()
+    }
+
+    fn value(&self) -> &Appearance {
+        &self.0
+    }
+}
+
 impl SelectItem for Count {
     type Value = usize;
 
@@ -134,6 +206,7 @@ fn count_select(
 
 /// The settings dialog.
 pub struct SettingsForm {
+    appearance: Entity<SelectState<Vec<AppearanceItem>>>,
     row_limit: Entity<SelectState<Vec<Count>>>,
     history_limit: Entity<SelectState<Vec<Count>>>,
     _subscriptions: Vec<Subscription>,
@@ -142,6 +215,33 @@ pub struct SettingsForm {
 impl SettingsForm {
     fn new(store: Arc<Mutex<Store>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let current = get(cx);
+        let chosen = current.appearance.unwrap_or_default();
+        let appearance = cx.new(|cx| {
+            SelectState::new(
+                Appearance::ALL.map(AppearanceItem).to_vec(),
+                Appearance::ALL
+                    .iter()
+                    .position(|a| *a == chosen)
+                    .map(IndexPath::new),
+                window,
+                cx,
+            )
+        });
+        let appearance_store = store.clone();
+        let theme = cx.subscribe_in(
+            &appearance,
+            window,
+            move |_, _, event: &SelectEvent<_>, window, cx| {
+                if let SelectEvent::Confirm(Some(appearance)) = event {
+                    let settings = Settings {
+                        appearance: Some(*appearance),
+                        ..get(cx)
+                    };
+                    set(settings, appearance_store.clone(), cx);
+                    apply_appearance(window, cx);
+                }
+            },
+        );
         let row_limit = count_select(&ROW_LIMITS, current.row_limit, "列", window, cx);
         let history_limit = count_select(&HISTORY_LIMITS, current.history_limit, "筆", window, cx);
         let rows_store = store.clone();
@@ -164,9 +264,10 @@ impl SettingsForm {
             }
         });
         Self {
+            appearance,
             row_limit,
             history_limit,
-            _subscriptions: vec![rows, history],
+            _subscriptions: vec![theme, rows, history],
         }
     }
 }
@@ -174,6 +275,12 @@ impl SettingsForm {
 impl Render for SettingsForm {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Form::new()
+            .child(
+                Field::new()
+                    .label("外觀")
+                    .description("跟隨系統時，會隨作業系統的淺色／深色設定切換。")
+                    .child(Select::new(&self.appearance)),
+            )
             .child(
                 Field::new()
                     .label("查詢結果列數上限")
