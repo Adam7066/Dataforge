@@ -1,0 +1,237 @@
+//! What the drivers hand back: table data and table structure, the same
+//! shape for every database.
+
+use std::sync::Arc;
+
+use dataforge_core::DbKind;
+
+use crate::TableKind;
+
+/// A table or view, located by database and (Postgres) schema.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TableRef {
+    pub database: String,
+    /// `None` on MySQL, which has no schema level.
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+impl TableRef {
+    /// The name to use in SQL, every part quoted for `kind`.
+    pub fn qualified(&self, kind: DbKind) -> String {
+        match (kind, &self.schema) {
+            (DbKind::Postgres, Some(schema)) => {
+                format!("{}.{}", quote(kind, schema), quote(kind, &self.name))
+            }
+            (DbKind::Postgres, None) => quote(kind, &self.name),
+            (DbKind::MySql | DbKind::MariaDb, _) => {
+                format!(
+                    "{}.{}",
+                    quote(kind, &self.database),
+                    quote(kind, &self.name)
+                )
+            }
+        }
+    }
+}
+
+/// `name` as a quoted identifier: double quotes for Postgres, backticks for
+/// MySQL, with the quote character itself doubled.
+pub fn quote(kind: DbKind, name: &str) -> String {
+    let q = match kind {
+        DbKind::Postgres => '"',
+        DbKind::MySql | DbKind::MariaDb => '`',
+    };
+    let mut quoted = String::with_capacity(name.len() + 2);
+    quoted.push(q);
+    for c in name.chars() {
+        if c == q {
+            quoted.push(q);
+        }
+        quoted.push(c);
+    }
+    quoted.push(q);
+    quoted
+}
+
+/// One value of a result. Everything a server sends is shown as text except
+/// binary columns, kept as bytes so they can be shown as hex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cell {
+    Null,
+    Text(Arc<str>),
+    Bytes(Arc<[u8]>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultColumn {
+    pub name: String,
+    /// The server's name for the type, e.g. `int8` or `VARCHAR`.
+    pub type_name: String,
+    /// Numbers are right-aligned when shown.
+    pub numeric: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultSet {
+    pub columns: Vec<ResultColumn>,
+    pub rows: Vec<Box<[Cell]>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    Ascending,
+    Descending,
+}
+
+/// Which page of a table to fetch, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchOptions {
+    pub limit: u64,
+    pub offset: u64,
+    pub order_by: Option<(String, SortOrder)>,
+    /// A boolean SQL expression, used as typed as the `WHERE` clause.
+    pub filter: Option<String>,
+}
+
+impl Default for FetchOptions {
+    fn default() -> Self {
+        Self {
+            limit: 1000,
+            offset: 0,
+            order_by: None,
+            filter: None,
+        }
+    }
+}
+
+/// `SELECT * FROM table [WHERE …] [ORDER BY …] LIMIT … OFFSET …`.
+pub(crate) fn select_sql(kind: DbKind, table: &TableRef, options: &FetchOptions) -> String {
+    let mut sql = format!("SELECT * FROM {}", table.qualified(kind));
+    push_filter(&mut sql, options.filter.as_deref());
+    if let Some((column, order)) = &options.order_by {
+        let direction = match order {
+            SortOrder::Ascending => "ASC",
+            SortOrder::Descending => "DESC",
+        };
+        sql.push_str(&format!(" ORDER BY {} {direction}", quote(kind, column)));
+    }
+    sql.push_str(&format!(
+        " LIMIT {} OFFSET {}",
+        options.limit, options.offset
+    ));
+    sql
+}
+
+/// `SELECT COUNT(*) FROM table [WHERE …]`.
+pub(crate) fn count_sql(kind: DbKind, table: &TableRef, filter: Option<&str>) -> String {
+    let mut sql = format!("SELECT COUNT(*) FROM {}", table.qualified(kind));
+    push_filter(&mut sql, filter);
+    sql
+}
+
+fn push_filter(sql: &mut String, filter: Option<&str>) {
+    if let Some(filter) = filter.map(str::trim).filter(|f| !f.is_empty()) {
+        // On its own line so a trailing `--` comment cannot swallow the rest.
+        sql.push_str(&format!(" WHERE ({filter}\n)"));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnInfo {
+    pub name: String,
+    /// The full declared type, e.g. `varchar(255)` or `numeric(10,2)`.
+    pub data_type: String,
+    pub nullable: bool,
+    pub default: Option<String>,
+    pub primary_key: bool,
+    /// `auto_increment`, `identity`, `generated`, …
+    pub extra: Option<String>,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexInfo {
+    pub name: String,
+    /// Column names, or expressions for expression indexes.
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignKeyInfo {
+    pub name: String,
+    pub columns: Vec<String>,
+    /// The referenced table as it reads in SQL, e.g. `public.users`.
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+    pub on_update: Option<String>,
+    pub on_delete: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableStructure {
+    pub kind: TableKind,
+    /// The server's estimate, which may be stale or missing.
+    pub estimated_rows: Option<u64>,
+    pub comment: Option<String>,
+    /// MySQL storage engine.
+    pub engine: Option<String>,
+    pub columns: Vec<ColumnInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn users() -> TableRef {
+        TableRef {
+            database: "app".into(),
+            schema: Some("public".into()),
+            name: "users".into(),
+        }
+    }
+
+    #[test]
+    fn identifiers_are_quoted_and_escaped() {
+        assert_eq!(quote(DbKind::Postgres, r#"we"ird"#), r#""we""ird""#);
+        assert_eq!(quote(DbKind::MySql, "we`ird"), "`we``ird`");
+        assert_eq!(users().qualified(DbKind::Postgres), r#""public"."users""#);
+        let shop = TableRef {
+            database: "shop".into(),
+            schema: None,
+            name: "products".into(),
+        };
+        assert_eq!(shop.qualified(DbKind::MySql), "`shop`.`products`");
+    }
+
+    #[test]
+    fn select_has_filter_order_and_page() {
+        let options = FetchOptions {
+            limit: 100,
+            offset: 200,
+            order_by: Some(("created_at".into(), SortOrder::Descending)),
+            filter: Some(" id > 5 -- recent ".into()),
+        };
+        assert_eq!(
+            select_sql(DbKind::Postgres, &users(), &options),
+            "SELECT * FROM \"public\".\"users\" WHERE (id > 5 -- recent\n) \
+             ORDER BY \"created_at\" DESC LIMIT 100 OFFSET 200"
+        );
+        let blank = FetchOptions {
+            filter: Some("  ".into()),
+            ..FetchOptions::default()
+        };
+        assert_eq!(
+            select_sql(DbKind::Postgres, &users(), &blank),
+            "SELECT * FROM \"public\".\"users\" LIMIT 1000 OFFSET 0"
+        );
+        assert_eq!(
+            count_sql(DbKind::Postgres, &users(), Some("x")),
+            "SELECT COUNT(*) FROM \"public\".\"users\" WHERE (x\n)"
+        );
+    }
+}

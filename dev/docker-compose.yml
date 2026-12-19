@@ -1,0 +1,38 @@
+# Throwaway databases for development and driver integration tests.
+#   docker compose -f dev/docker-compose.yml up -d
+# Credentials are for local use only. Ports match the defaults, except
+# MariaDB on 3307 because MySQL already holds 3306.
+name: dataforge
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: dataforge
+      POSTGRES_PASSWORD: dataforge
+      POSTGRES_DB: app_db
+    ports: ["5432:5432"]
+    volumes:
+      - ./seed/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: dataforge
+      MYSQL_DATABASE: shop
+      MYSQL_USER: dataforge
+      MYSQL_PASSWORD: dataforge
+    ports: ["3306:3306"]
+    volumes:
+      - ./seed/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+
+  mariadb:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: dataforge
+      MARIADB_DATABASE: shop
+      MARIADB_USER: dataforge
+      MARIADB_PASSWORD: dataforge
+    ports: ["3307:3306"]
+    volumes:
+      - ./seed/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro

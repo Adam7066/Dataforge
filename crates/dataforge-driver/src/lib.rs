@@ -1,0 +1,427 @@
+//! Database drivers behind one [`Session`] type.
+//!
+//! A session is an open connection to one saved connection's server. Clone it
+//! freely: clones share the same connections. Postgres keeps one client per
+//! database (a Postgres connection is bound to one database); MySQL keeps a
+//! small pool.
+//!
+//! Everything here is async on tokio: call it from the app's I/O runtime,
+//! never from the UI thread.
+
+mod model;
+mod mysql;
+mod postgres;
+mod query;
+pub mod sql;
+mod tls;
+
+pub use model::{
+    Cell, ColumnInfo, FetchOptions, ForeignKeyInfo, IndexInfo, ResultColumn, ResultSet, SortOrder,
+    TableRef, TableStructure, quote,
+};
+pub use query::{Outcome, QueryEvent};
+
+use std::{future::Future, sync::Arc, time::Duration};
+
+use dataforge_core::{ConnectionConfig, DbKind};
+
+/// How long a connection attempt may take before we give up.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a metadata query (lists of databases, tables, …) may take.
+pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long fetching a page of table data or counting rows may take.
+pub const DATA_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A failure, carrying the most specific message the server or client gave.
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    #[error("連線逾時（{} 秒）", CONNECT_TIMEOUT.as_secs())]
+    Timeout,
+    #[error("查詢逾時（{} 秒）", .0.as_secs())]
+    QueryTimeout(Duration),
+    #[error("查詢已取消")]
+    Cancelled,
+    #[error("{0}")]
+    Postgres(String),
+    #[error("{0}")]
+    MySql(String),
+}
+
+impl From<tokio_postgres::Error> for DriverError {
+    fn from(error: tokio_postgres::Error) -> Self {
+        // `Display` on this error is only "db error"; the server's own message
+        // is what tells the user what to fix.
+        let message = match error.as_db_error() {
+            Some(db) => db.message().to_owned(),
+            None => with_sources(&error),
+        };
+        DriverError::Postgres(message)
+    }
+}
+
+impl From<mysql_async::Error> for DriverError {
+    fn from(error: mysql_async::Error) -> Self {
+        DriverError::MySql(with_sources(&error))
+    }
+}
+
+/// `error` followed by each underlying cause, e.g.
+/// "error connecting to server: Connection refused (os error 61)".
+fn with_sources(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut current = error.source();
+    while let Some(cause) = current {
+        let text = cause.to_string();
+        if !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        current = cause.source();
+    }
+    message
+}
+
+/// Run a metadata query with [`METADATA_TIMEOUT`].
+async fn metadata<T>(
+    query: impl Future<Output = Result<T, DriverError>>,
+) -> Result<T, DriverError> {
+    within(METADATA_TIMEOUT, query).await
+}
+
+async fn within<T>(
+    limit: Duration,
+    query: impl Future<Output = Result<T, DriverError>>,
+) -> Result<T, DriverError> {
+    tokio::time::timeout(limit, query)
+        .await
+        .map_err(|_| DriverError::QueryTimeout(limit))?
+}
+
+/// What a successful connection test learned about the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// The server's own version string, e.g. `17.2` or `11.4.2-MariaDB`.
+    pub version: String,
+}
+
+/// Whether a relation stores rows or is defined by a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TableKind {
+    /// Ordinary, partitioned, and foreign tables.
+    Table,
+    /// Views and Postgres materialized views.
+    View,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TableInfo {
+    pub name: String,
+    pub kind: TableKind,
+}
+
+/// Databases (MySQL, MariaDB) and schemas (Postgres) the server itself keeps, listed
+/// after the user's own.
+pub fn is_system_namespace(kind: DbKind, name: &str) -> bool {
+    match kind {
+        DbKind::MySql | DbKind::MariaDb => matches!(
+            name,
+            "information_schema" | "mysql" | "performance_schema" | "sys"
+        ),
+        DbKind::Postgres => name == "information_schema" || name.starts_with("pg_"),
+    }
+}
+
+/// Sort `names` with the user's own first and system ones last, each part by
+/// name.
+fn user_first(kind: DbKind, mut names: Vec<String>) -> Vec<String> {
+    names.sort_by(|a, b| (is_system_namespace(kind, a), a).cmp(&(is_system_namespace(kind, b), b)));
+    names
+}
+
+// Lives behind an `Arc` in `Session`, allocated once per connection.
+#[allow(clippy::large_enum_variant)]
+enum Backend {
+    Postgres(postgres::Session),
+    MySql(mysql::Session),
+}
+
+/// An open connection to a server. See the module docs.
+#[derive(Clone)]
+pub struct Session {
+    kind: DbKind,
+    backend: Arc<Backend>,
+    server_version: Arc<str>,
+}
+
+impl Session {
+    /// Connect with `config`, failing after [`CONNECT_TIMEOUT`].
+    pub async fn connect(
+        config: &ConnectionConfig,
+        password: Option<&str>,
+    ) -> Result<Self, DriverError> {
+        let attempt = async {
+            Ok::<_, DriverError>(match config.kind {
+                DbKind::Postgres => {
+                    let session = postgres::Session::connect(config, password).await?;
+                    let version = session.server_version().await?;
+                    (Backend::Postgres(session), version)
+                }
+                DbKind::MySql | DbKind::MariaDb => {
+                    let session = mysql::Session::connect(config, password).await?;
+                    let version = session.server_version().await?;
+                    (Backend::MySql(session), version)
+                }
+            })
+        };
+        let (backend, version) = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
+            .await
+            .map_err(|_| DriverError::Timeout)??;
+        Ok(Self {
+            kind: config.kind,
+            backend: Arc::new(backend),
+            server_version: version.into(),
+        })
+    }
+
+    pub fn kind(&self) -> DbKind {
+        self.kind
+    }
+
+    /// The server's version string, read when the session connected.
+    pub fn server_version(&self) -> &str {
+        &self.server_version
+    }
+
+    /// Check the server still answers.
+    pub async fn ping(&self) -> Result<(), DriverError> {
+        metadata(async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.ping().await,
+                Backend::MySql(session) => session.ping().await,
+            }
+        })
+        .await
+    }
+
+    /// Databases the user can connect to, their own before the system ones.
+    pub async fn list_databases(&self) -> Result<Vec<String>, DriverError> {
+        let names = metadata(async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.list_databases().await,
+                Backend::MySql(session) => session.list_databases().await,
+            }
+        })
+        .await?;
+        Ok(user_first(self.kind(), names))
+    }
+
+    /// Schemas in `database`, the user's own before the system ones. MySQL has
+    /// no level between database and table, so it returns none.
+    pub async fn list_schemas(&self, database: &str) -> Result<Vec<String>, DriverError> {
+        let names = metadata(async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.list_schemas(database).await,
+                Backend::MySql(_) => Ok(Vec::new()),
+            }
+        })
+        .await?;
+        Ok(user_first(self.kind(), names))
+    }
+
+    /// Tables and views in `database` (and `schema`, for Postgres), by name.
+    /// Postgres partitions are left out: their parent table stands for them.
+    pub async fn list_tables(
+        &self,
+        database: &str,
+        schema: Option<&str>,
+    ) -> Result<Vec<TableInfo>, DriverError> {
+        metadata(async {
+            match &*self.backend {
+                Backend::Postgres(session) => {
+                    session
+                        .list_tables(database, schema.unwrap_or("public"))
+                        .await
+                }
+                Backend::MySql(session) => session.list_tables(database).await,
+            }
+        })
+        .await
+    }
+
+    /// One page of `table`'s rows.
+    pub async fn fetch_table(
+        &self,
+        table: &TableRef,
+        options: &FetchOptions,
+    ) -> Result<ResultSet, DriverError> {
+        within(DATA_TIMEOUT, async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.fetch_table(table, options).await,
+                Backend::MySql(session) => session.fetch_table(table, options).await,
+            }
+        })
+        .await
+    }
+
+    /// The exact number of rows in `table` matching `filter`.
+    pub async fn count_rows(
+        &self,
+        table: &TableRef,
+        filter: Option<&str>,
+    ) -> Result<u64, DriverError> {
+        within(DATA_TIMEOUT, async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.count_rows(table, filter).await,
+                Backend::MySql(session) => session.count_rows(table, filter).await,
+            }
+        })
+        .await
+    }
+
+    /// Columns, indexes, and foreign keys of `table`.
+    pub async fn table_structure(&self, table: &TableRef) -> Result<TableStructure, DriverError> {
+        metadata(async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.table_structure(table).await,
+                Backend::MySql(session) => session.table_structure(table).await,
+            }
+        })
+        .await
+    }
+
+    /// The statement that creates `table`. MySQL prints its own; for
+    /// Postgres it is rebuilt from the catalog.
+    pub async fn table_ddl(&self, table: &TableRef) -> Result<String, DriverError> {
+        metadata(async {
+            match &*self.backend {
+                Backend::Postgres(session) => session.table_ddl(table).await,
+                Backend::MySql(session) => session.table_ddl(table).await,
+            }
+        })
+        .await
+    }
+
+    /// A connection of its own for a query tab, on `database` (the
+    /// connection's default when `None`). With `read_only`, the server is
+    /// told to refuse writes on it.
+    pub async fn open_query(
+        &self,
+        database: Option<&str>,
+        read_only: bool,
+    ) -> Result<QueryConnection, DriverError> {
+        let backend = match &*self.backend {
+            Backend::Postgres(session) => {
+                QueryBackend::Postgres(session.open_query(database, read_only).await?)
+            }
+            Backend::MySql(session) => {
+                QueryBackend::MySql(session.open_query(database, read_only).await?)
+            }
+        };
+        Ok(QueryConnection { backend })
+    }
+
+    /// Close the connections now instead of when the last clone drops.
+    pub async fn close(self) {
+        if let Ok(backend) = Arc::try_unwrap(self.backend) {
+            match backend {
+                Backend::Postgres(session) => session.close(),
+                Backend::MySql(session) => session.close().await,
+            }
+        }
+    }
+}
+
+enum QueryBackend {
+    Postgres(postgres::QueryClient),
+    MySql(mysql::QueryConn),
+}
+
+/// A query tab's own connection; see [`Session::open_query`]. Statements run
+/// one at a time, in the order [`Self::run`] is called. Dropping it closes
+/// the connection, rolling back any transaction left open.
+pub struct QueryConnection {
+    backend: QueryBackend,
+}
+
+impl QueryConnection {
+    /// Run the single statement `sql`, sending its columns and rows to
+    /// `events` as they arrive, at most `limit` rows.
+    pub async fn run(
+        &self,
+        sql: &str,
+        limit: usize,
+        events: &tokio::sync::mpsc::UnboundedSender<QueryEvent>,
+    ) -> Result<Outcome, DriverError> {
+        match &self.backend {
+            QueryBackend::Postgres(client) => client.run(sql, limit, events).await,
+            QueryBackend::MySql(conn) => conn.run(sql, limit, events).await,
+        }
+    }
+
+    /// A handle that stops the statement this connection is running.
+    pub fn canceller(&self) -> Canceller {
+        Canceller(match &self.backend {
+            QueryBackend::Postgres(client) => CancelTarget::Postgres(client.cancel_token()),
+            QueryBackend::MySql(conn) => {
+                let (id, admin) = conn.killer();
+                CancelTarget::MySql(id, admin)
+            }
+        })
+    }
+}
+
+#[derive(Clone)]
+enum CancelTarget {
+    Postgres(tokio_postgres::CancelToken),
+    MySql(u32, mysql_async::Pool),
+}
+
+/// Stops the statement a [`QueryConnection`] is running. The statement then
+/// fails with [`DriverError::Cancelled`]. Stopping an idle connection does
+/// nothing.
+#[derive(Clone)]
+pub struct Canceller(CancelTarget);
+
+impl Canceller {
+    pub async fn cancel(&self) -> Result<(), DriverError> {
+        within(METADATA_TIMEOUT, async {
+            match &self.0 {
+                CancelTarget::Postgres(token) => postgres::cancel(token).await,
+                CancelTarget::MySql(id, admin) => mysql::kill(*id, admin).await,
+            }
+        })
+        .await
+    }
+}
+
+/// Open a connection with `config`, ask the server its version, and close it.
+pub async fn test_connection(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+) -> Result<ServerInfo, DriverError> {
+    let session = Session::connect(config, password).await?;
+    let version = session.server_version().to_owned();
+    session.close().await;
+    Ok(ServerInfo { version })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_namespaces_sort_last() {
+        let names = ["sys", "shop", "mysql", "analytics"].map(String::from);
+        assert_eq!(
+            user_first(DbKind::MySql, names.to_vec()),
+            ["analytics", "shop", "mysql", "sys"]
+        );
+        let schemas = ["pg_catalog", "public", "information_schema", "analytics"].map(String::from);
+        assert_eq!(
+            user_first(DbKind::Postgres, schemas.to_vec()),
+            ["analytics", "public", "information_schema", "pg_catalog"]
+        );
+    }
+}

@@ -1,0 +1,1212 @@
+//! Left column: saved connections and, below each open one, its databases,
+//! schemas (Postgres), tables, and views.
+//!
+//! The tree is rebuilt from [`Connections`] and [`Catalog`] whenever either
+//! changes. Expanding a node is what loads it: a connection connects (asking
+//! for the password when none is stored), a database or schema lists its
+//! children. Expansion state lives here, keyed by item id, so it survives the
+//! rebuilds.
+
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use dataforge_core::{
+    ConnectionColor, ConnectionConfig, ConnectionId, DbKind, PasswordMode, QueryId, SavedQuery,
+};
+use dataforge_driver::{TableInfo, TableKind, TableRef, is_system_namespace};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    button::Button,
+    h_flex,
+    list::ListItem,
+    menu::PopupMenuItem,
+    notification::Notification,
+    spinner::Spinner,
+    tree::{Tree, TreeEvent, TreeItem, TreeState},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::catalog::{Catalog, Children, Load, NodeKey};
+use crate::connections::Connections;
+use crate::password_prompt;
+use crate::saved_queries::SavedQueries;
+
+/// Indent per tree level. Matches the `lg` spacing token (16 px).
+const TREE_INDENT: f32 = 16.;
+/// The chevron column, so rows with and without one line up.
+const CHEVRON_WIDTH: f32 = 12.;
+const COLOR_DOT: f32 = 8.;
+
+/// Where in a connection a tree node sits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub connection: ConnectionId,
+    pub database: Option<SharedString>,
+    pub schema: Option<SharedString>,
+    pub table: Option<TableInfo>,
+}
+
+impl Selection {
+    fn connection(connection: ConnectionId) -> Self {
+        Self {
+            connection,
+            database: None,
+            schema: None,
+            table: None,
+        }
+    }
+
+    /// Where a table sits, for a table opened outside the tree.
+    pub fn of_table(connection: ConnectionId, table: &TableRef, kind: TableKind) -> Self {
+        Self {
+            connection,
+            database: Some(table.database.clone().into()),
+            schema: table.schema.clone().map(Into::into),
+            table: Some(TableInfo {
+                name: table.name.clone(),
+                kind,
+            }),
+        }
+    }
+
+    /// The selected table, if a table is selected.
+    pub fn table_ref(&self) -> Option<TableRef> {
+        Some(TableRef {
+            database: self.database.as_ref()?.to_string(),
+            schema: self.schema.as_ref().map(ToString::to_string),
+            name: self.table.as_ref()?.name.clone(),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub enum NavigatorEvent {
+    Selected(Option<Selection>),
+    /// Show the table's rows; the selection names a table.
+    OpenTable(Selection),
+    /// Open a query tab on the selected connection and database; with a
+    /// table selected, starting from a `SELECT` of it.
+    NewQuery(Selection),
+    /// Open a saved query in a tab.
+    OpenQuery(QueryId),
+    RenameQuery(QueryId),
+    DeleteQuery(QueryId),
+    NewConnection,
+    Edit(ConnectionId),
+    Duplicate(ConnectionId),
+    Delete(ConnectionId),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Status {
+    Loading,
+    Failed(SharedString),
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Row {
+    Group,
+    Connection(ConnectionId),
+    Database { key: NodeKey, system: bool },
+    Schema { key: NodeKey, system: bool },
+    Folder,
+    Table(TableInfo),
+    SavedQuery(QueryId),
+    Status(Status),
+}
+
+#[derive(Debug, Clone)]
+struct Node {
+    row: Row,
+    /// None for group folders, which belong to no connection.
+    scope: Option<Selection>,
+}
+
+/// Tree item id for a connection row.
+fn connection_item_id(id: ConnectionId) -> SharedString {
+    format!("conn/{id}").into()
+}
+
+/// Ids below a connection extend their parent's, so they are unique and
+/// stable across rebuilds. The separator cannot appear in a name.
+fn child_id(parent: &str, tag: char, name: &str) -> SharedString {
+    format!("{parent}\u{1f}{tag}{name}").into()
+}
+
+/// The result of turning the connection list and catalog into tree items.
+#[derive(Default)]
+struct Built {
+    items: Vec<TreeItem>,
+    nodes: HashMap<SharedString, Node>,
+    /// Expanded nodes nothing has been loaded for yet.
+    to_load: Vec<NodeKey>,
+    /// Expanded connections that are not open (anymore), shown collapsed.
+    collapsed: Vec<SharedString>,
+}
+
+struct Builder<'a> {
+    loads: &'a HashMap<NodeKey, Load>,
+    queries: &'a [SavedQuery],
+    connected: &'a dyn Fn(ConnectionId) -> bool,
+    expanded: &'a HashMap<SharedString, bool>,
+    out: Built,
+}
+
+impl<'a> Builder<'a> {
+    fn build(mut self, connections: &[ConnectionConfig]) -> Built {
+        // Connections without a group first, then one folder per group.
+        let mut groups: BTreeMap<&str, Vec<&ConnectionConfig>> = BTreeMap::new();
+        for config in connections {
+            match config.group.as_deref() {
+                Some(group) => groups.entry(group).or_default().push(config),
+                None => {
+                    let item = self.connection(config);
+                    self.out.items.push(item);
+                }
+            }
+        }
+        for (group, members) in groups {
+            let id: SharedString = format!("group/{group}").into();
+            self.add(&id, Row::Group, None);
+            let children: Vec<_> = members
+                .into_iter()
+                .map(|config| self.connection(config))
+                .collect();
+            let expanded = self.is_expanded(&id, true);
+            self.out.items.push(
+                TreeItem::new(id, group.to_owned())
+                    .expanded(expanded)
+                    .children(children),
+            );
+        }
+        // Queries whose connection was deleted.
+        let orphans: Vec<&SavedQuery> = self
+            .queries
+            .iter()
+            .filter(|query| query.connection.is_none())
+            .collect();
+        if !orphans.is_empty() {
+            let item = self.queries_folder(&"orphans".into(), "未指定連線的查詢", &orphans, None);
+            self.out.items.push(item);
+        }
+        self.out
+    }
+
+    /// A folder of saved queries, collapsed until opened.
+    fn queries_folder(
+        &mut self,
+        parent: &SharedString,
+        label: &str,
+        queries: &[&SavedQuery],
+        scope: Option<Selection>,
+    ) -> TreeItem {
+        let id = child_id(parent, 'Q', "");
+        self.add(&id, Row::Folder, scope.clone());
+        let expanded = self.is_expanded(&id, false);
+        let item = TreeItem::new(id.clone(), format!("{label} ({})", queries.len()))
+            .folder(true)
+            .expanded(expanded);
+        if !expanded {
+            return item;
+        }
+        let rows: Vec<_> = queries
+            .iter()
+            .map(|query| {
+                let query_id = child_id(&id, 'q', &query.id.to_string());
+                let query_scope = scope.clone().map(|scope| Selection {
+                    database: query.database.clone().map(Into::into),
+                    ..scope
+                });
+                self.add(&query_id, Row::SavedQuery(query.id), query_scope);
+                TreeItem::new(query_id, query.name.clone())
+            })
+            .collect();
+        item.children(rows)
+    }
+
+    fn is_expanded(&self, id: &SharedString, default: bool) -> bool {
+        self.expanded.get(id).copied().unwrap_or(default)
+    }
+
+    fn add(&mut self, id: &SharedString, row: Row, scope: Option<Selection>) {
+        self.out.nodes.insert(id.clone(), Node { row, scope });
+    }
+
+    fn connection(&mut self, config: &ConnectionConfig) -> TreeItem {
+        let id = connection_item_id(config.id);
+        let key = NodeKey::Connection(config.id);
+        let scope = Selection::connection(config.id);
+        self.add(&id, Row::Connection(config.id), Some(scope.clone()));
+
+        let mut expanded = self.is_expanded(&id, false);
+        if expanded && !self.loads.contains_key(&key) {
+            expanded = false;
+            self.out.collapsed.push(id.clone());
+        }
+        let item = TreeItem::new(id.clone(), config.name.clone())
+            .folder(true)
+            .expanded(expanded);
+        if !expanded {
+            return item;
+        }
+        let mut children = self.lazy_children(&id, &key, &scope, |this, children| {
+            let Children::Databases(databases) = children else {
+                return Vec::new();
+            };
+            databases
+                .iter()
+                .map(|db| this.database(&id, config, db, &scope))
+                .collect()
+        });
+        let queries: Vec<&SavedQuery> = self
+            .queries
+            .iter()
+            .filter(|query| query.connection == Some(config.id))
+            .collect();
+        if !queries.is_empty() {
+            children.push(self.queries_folder(&id, "查詢", &queries, Some(scope.clone())));
+        }
+        item.children(children)
+    }
+
+    fn database(
+        &mut self,
+        parent: &SharedString,
+        config: &ConnectionConfig,
+        name: &SharedString,
+        parent_scope: &Selection,
+    ) -> TreeItem {
+        let id = child_id(parent, 'd', name);
+        let key = NodeKey::Database(config.id, name.clone());
+        let scope = Selection {
+            database: Some(name.clone()),
+            ..parent_scope.clone()
+        };
+        let system = is_system_namespace(config.kind, name);
+        self.add(
+            &id,
+            Row::Database {
+                key: key.clone(),
+                system,
+            },
+            Some(scope.clone()),
+        );
+
+        // The connection's own database opens with it.
+        let is_default = config.database.as_deref() == Some(name.as_ref());
+        let expanded = self.is_expanded(&id, is_default);
+        let item = TreeItem::new(id.clone(), name.clone())
+            .folder(true)
+            .expanded(expanded);
+        if !expanded {
+            return item;
+        }
+        let kind = config.kind;
+        let children = self.lazy_children(&id, &key, &scope, |this, children| match children {
+            Children::Schemas(schemas) => schemas
+                .iter()
+                .map(|schema| this.schema(&id, kind, &key, schema, &scope))
+                .collect(),
+            Children::Tables(tables) => this.tables(&id, tables, &scope),
+            Children::Databases(_) => Vec::new(),
+        });
+        item.children(children)
+    }
+
+    fn schema(
+        &mut self,
+        parent: &SharedString,
+        kind: DbKind,
+        database: &NodeKey,
+        name: &SharedString,
+        parent_scope: &Selection,
+    ) -> TreeItem {
+        let NodeKey::Database(connection, db) = database else {
+            unreachable!("schemas sit under databases");
+        };
+        let id = child_id(parent, 's', name);
+        let key = NodeKey::Schema(*connection, db.clone(), name.clone());
+        let scope = Selection {
+            schema: Some(name.clone()),
+            ..parent_scope.clone()
+        };
+        let system = is_system_namespace(kind, name);
+        self.add(
+            &id,
+            Row::Schema {
+                key: key.clone(),
+                system,
+            },
+            Some(scope.clone()),
+        );
+
+        // `public` is where most tables live; open it with its database.
+        let expanded = self.is_expanded(&id, name == "public");
+        let item = TreeItem::new(id.clone(), name.clone())
+            .folder(true)
+            .expanded(expanded);
+        if !expanded {
+            return item;
+        }
+        let children = self.lazy_children(&id, &key, &scope, |this, children| match children {
+            Children::Tables(tables) => this.tables(&id, tables, &scope),
+            _ => Vec::new(),
+        });
+        item.children(children)
+    }
+
+    /// A "Tables" folder, and a "Views" folder when there are any views.
+    fn tables(
+        &mut self,
+        parent: &SharedString,
+        all: &[TableInfo],
+        scope: &Selection,
+    ) -> Vec<TreeItem> {
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let (tables, views): (Vec<_>, Vec<_>) =
+            all.iter().partition(|table| table.kind == TableKind::Table);
+        let mut folders = vec![self.folder(parent, 'T', "資料表", &tables, true, scope)];
+        if !views.is_empty() {
+            folders.push(self.folder(parent, 'V', "檢視", &views, false, scope));
+        }
+        folders
+    }
+
+    fn folder(
+        &mut self,
+        parent: &SharedString,
+        tag: char,
+        label: &str,
+        tables: &[&TableInfo],
+        default_expanded: bool,
+        scope: &Selection,
+    ) -> TreeItem {
+        let id = child_id(parent, tag, "");
+        self.add(&id, Row::Folder, Some(scope.clone()));
+        let expanded = self.is_expanded(&id, default_expanded);
+        let item = TreeItem::new(id.clone(), format!("{label} ({})", tables.len()))
+            .folder(true)
+            .expanded(expanded);
+        if !expanded {
+            return item;
+        }
+        if tables.is_empty() {
+            return item.child(self.status(&id, Status::Empty, scope));
+        }
+        let rows: Vec<_> = tables
+            .iter()
+            .map(|table| {
+                let table_id = child_id(&id, 't', &table.name);
+                let table_scope = Selection {
+                    table: Some((*table).clone()),
+                    ..scope.clone()
+                };
+                self.add(&table_id, Row::Table((*table).clone()), Some(table_scope));
+                TreeItem::new(table_id, table.name.clone())
+            })
+            .collect();
+        item.children(rows)
+    }
+
+    fn status(&mut self, parent: &SharedString, status: Status, scope: &Selection) -> TreeItem {
+        let id = child_id(parent, '!', "");
+        let label = match &status {
+            Status::Loading => SharedString::from("載入中…"),
+            Status::Failed(err) => err.clone(),
+            Status::Empty => "（空）".into(),
+        };
+        self.add(&id, Row::Status(status), Some(scope.clone()));
+        TreeItem::new(id, label).disabled(true)
+    }
+
+    /// The children of a node loaded from the server: what `build` makes of
+    /// them once loaded, or one row saying why there are none.
+    fn lazy_children(
+        &mut self,
+        parent: &SharedString,
+        key: &NodeKey,
+        scope: &Selection,
+        build: impl FnOnce(&mut Self, &'a Children) -> Vec<TreeItem>,
+    ) -> Vec<TreeItem> {
+        let status = match self.loads.get(key) {
+            Some(Load::Loaded(children)) => {
+                let items = build(self, children);
+                if !items.is_empty() {
+                    return items;
+                }
+                Status::Empty
+            }
+            Some(Load::Failed(err)) => Status::Failed(err.clone()),
+            Some(Load::Loading(_)) => Status::Loading,
+            None => {
+                if (self.connected)(key.connection()) {
+                    self.out.to_load.push(key.clone());
+                }
+                Status::Loading
+            }
+        };
+        vec![self.status(parent, status, scope)]
+    }
+}
+
+pub(crate) fn color_of(color: ConnectionColor, cx: &App) -> Option<Hsla> {
+    let theme = cx.theme();
+    Some(match color {
+        ConnectionColor::None => return None,
+        ConnectionColor::Red => theme.red,
+        ConnectionColor::Yellow => theme.yellow,
+        ConnectionColor::Green => theme.green,
+        ConnectionColor::Cyan => theme.cyan,
+        ConnectionColor::Blue => theme.blue,
+        ConnectionColor::Magenta => theme.magenta,
+    })
+}
+
+/// What a row's menu item does to the navigator.
+type MenuAction = Box<dyn Fn(&mut Navigator, &mut Window, &mut Context<Navigator>)>;
+
+pub struct Navigator {
+    connections: Entity<Connections>,
+    catalog: Entity<Catalog>,
+    saved_queries: Entity<SavedQueries>,
+    tree: Entity<TreeState>,
+    nodes: Rc<HashMap<SharedString, Node>>,
+    /// Expansion the user chose, overriding each node's default.
+    expanded: HashMap<SharedString, bool>,
+    selected: Option<SharedString>,
+    selection: Option<Selection>,
+    /// Watches an open password prompt, to collapse its connection when the
+    /// prompt is dismissed.
+    prompt: Option<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<NavigatorEvent> for Navigator {}
+
+impl Navigator {
+    pub fn new(
+        connections: Entity<Connections>,
+        catalog: Entity<Catalog>,
+        saved_queries: Entity<SavedQueries>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tree = cx.new(|cx| TreeState::new(cx));
+        let selection = cx.observe(&tree, |this, _, cx| this.selection_changed(cx));
+        let expansion = cx.subscribe_in(&tree, window, |this, _, event, window, cx| match event {
+            TreeEvent::Expanded(id) => this.expanded(id.clone(), window, cx),
+            TreeEvent::Collapsed(id) => {
+                this.expanded.insert(id.clone(), false);
+            }
+        });
+        let saved = cx.observe(&connections, |this, _, cx| this.rebuild(cx));
+        let loaded = cx.observe(&catalog, |this, _, cx| this.rebuild(cx));
+        let queries = cx.observe(&saved_queries, |this, _, cx| this.rebuild(cx));
+        let mut this = Self {
+            connections,
+            catalog,
+            saved_queries,
+            tree,
+            nodes: Rc::default(),
+            expanded: HashMap::new(),
+            selected: None,
+            selection: None,
+            prompt: None,
+            _subscriptions: vec![selection, expansion, saved, loaded, queries],
+        };
+        this.rebuild(cx);
+        this
+    }
+
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let selected = self
+            .tree
+            .read(cx)
+            .selected_item()
+            .map(|item| item.id.clone());
+        if selected == self.selected {
+            return;
+        }
+        self.selected = selected;
+        let selection = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.nodes.get(id))
+            .and_then(|node| node.scope.clone());
+        if selection != self.selection {
+            self.selection = selection.clone();
+            cx.emit(NavigatorEvent::Selected(selection));
+        }
+    }
+
+    fn select_item(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| {
+            let index = tree.index_of(id);
+            tree.set_selected_index(index, cx);
+        });
+        self.selection_changed(cx);
+    }
+
+    /// Rebuild the tree, keeping the selection on the same item when it is
+    /// still there, and start loading whatever is expanded but not loaded.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let catalog = self.catalog.read(cx);
+        let connected = |id| catalog.is_connected(id);
+        let built = Builder {
+            loads: catalog.loads(),
+            queries: self.saved_queries.read(cx).items(),
+            connected: &connected,
+            expanded: &self.expanded,
+            out: Built::default(),
+        }
+        .build(self.connections.read(cx).items());
+
+        for id in built.collapsed {
+            self.expanded.insert(id, false);
+        }
+        self.nodes = Rc::new(built.nodes);
+        let selected = self.selected.clone();
+        self.tree.update(cx, |tree, cx| {
+            tree.set_items(built.items, cx);
+            let index = selected.and_then(|id| tree.index_of(&id));
+            tree.set_selected_index(index, cx);
+        });
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| !self.nodes.contains_key(id))
+        {
+            self.selected = None;
+            self.selection = None;
+            cx.emit(NavigatorEvent::Selected(None));
+        }
+        if !built.to_load.is_empty() {
+            self.catalog.update(cx, |catalog, cx| {
+                for key in built.to_load {
+                    catalog.load_children(key, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn expanded(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanded.insert(id.clone(), true);
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        match &node.row {
+            Row::Connection(connection) => self.ensure_connected(*connection, window, cx),
+            Row::Database { key, .. } | Row::Schema { key, .. } => {
+                let key = key.clone();
+                let stale = matches!(
+                    self.catalog.read(cx).load(&key),
+                    None | Some(Load::Failed(_))
+                );
+                if stale {
+                    self.catalog
+                        .update(cx, |catalog, cx| catalog.load_children(key, cx));
+                } else {
+                    self.rebuild(cx);
+                }
+            }
+            // Folders hold what is already known; build their rows now.
+            _ => self.rebuild(cx),
+        }
+    }
+
+    /// Open `id`, using its stored password or asking for one.
+    pub(crate) fn ensure_connected(
+        &mut self,
+        id: ConnectionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let catalog = self.catalog.read(cx);
+        if catalog.is_connected(id) {
+            let key = NodeKey::Connection(id);
+            if matches!(catalog.load(&key), None | Some(Load::Failed(_))) {
+                self.catalog
+                    .update(cx, |catalog, cx| catalog.load_children(key, cx));
+            }
+            return;
+        }
+        if catalog.is_connecting(id) {
+            return;
+        }
+        let Some(config) = self.connections.read(cx).get(id).cloned() else {
+            return;
+        };
+        self.catalog
+            .update(cx, |catalog, cx| catalog.begin_connect(id, cx));
+
+        match config.password_mode {
+            PasswordMode::AskEveryTime => self.ask_password(config, false, window, cx),
+            PasswordMode::Keyring => {
+                let stored = self.connections.read(cx).password(id, cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let stored = stored.await;
+                    this.update_in(cx, |this, window, cx| match stored {
+                        Ok(Some(password)) => this.connect(config, password, window, cx),
+                        Ok(None) => this.ask_password(config, true, window, cx),
+                        Err(err) => {
+                            tracing::warn!("reading password for {id}: {err}");
+                            this.ask_password(config, false, window, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Connect with a stored password, reporting a failure in a notification
+    /// as well as in the tree, where the row has too little room for it.
+    fn connect(
+        &mut self,
+        config: ConnectionConfig,
+        password: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let attempt = self.catalog.update(cx, |catalog, cx| {
+            catalog.connect(config.id, Some(password), cx)
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = attempt.await {
+                cx.update(|window, cx| {
+                    window.push_notification(
+                        Notification::error(err).title(format!("無法連線到「{}」", config.name)),
+                        cx,
+                    )
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn ask_password(
+        &mut self,
+        config: ConnectionConfig,
+        offer_remember: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = config.id;
+        let prompt = password_prompt::ask(
+            self.catalog.clone(),
+            self.connections.clone(),
+            config,
+            offer_remember,
+            window,
+            cx,
+        );
+        // Only the dialog holds the prompt, so it is released on close.
+        self.prompt = Some(cx.observe_release(&prompt, move |this, prompt, cx| {
+            if !prompt.connected() {
+                this.catalog
+                    .update(cx, |catalog, cx| catalog.cancel_connect(id, cx));
+                this.expanded.insert(connection_item_id(id), false);
+                this.rebuild(cx);
+            }
+        }));
+    }
+
+    fn open_connection(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanded.insert(connection_item_id(id), true);
+        self.ensure_connected(id, window, cx);
+        self.rebuild(cx);
+    }
+
+    fn close_connection(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
+        self.expanded.insert(connection_item_id(id), false);
+        self.catalog
+            .update(cx, |catalog, cx| catalog.disconnect(id, cx));
+    }
+
+    fn refresh(&mut self, key: NodeKey, cx: &mut Context<Self>) {
+        self.catalog
+            .update(cx, |catalog, cx| catalog.refresh(key, cx));
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let connections = self.connections.read(cx);
+        let message: SharedString = match (connections.is_loaded(), connections.load_error()) {
+            (false, _) => "載入中…".into(),
+            (true, Some(err)) => format!("無法讀取連線：{err}").into(),
+            (true, None) => "還沒有連線".into(),
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(message)
+            .child(
+                Button::new("navigator-new-connection")
+                    .small()
+                    .outline()
+                    .icon(IconName::Plus)
+                    .label("新增連線")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::NewConnection))),
+            )
+            .into_any_element()
+    }
+
+    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let nodes = self.nodes.clone();
+        let menu_nodes = self.nodes.clone();
+        let connections = self.connections.downgrade();
+        let catalog = self.catalog.downgrade();
+        let menu_catalog = self.catalog.downgrade();
+        let menu_target = cx.entity().downgrade();
+        let open_target = cx.entity().downgrade();
+
+        Tree::new(&self.tree, move |_, entry, _, _, cx| {
+            let item_id = entry.item().id.clone();
+            let node = nodes.get(&item_id);
+            let row = node.map(|node| &node.row);
+            let theme = cx.theme();
+            let (muted, danger) = (theme.muted_foreground, theme.danger);
+
+            let chevron = match (entry.is_folder(), entry.is_expanded()) {
+                (false, _) => div().w(px(CHEVRON_WIDTH)).into_any_element(),
+                (true, true) => Icon::new(IconName::ChevronDown).xsmall().into_any_element(),
+                (true, false) => Icon::new(IconName::ChevronRight)
+                    .xsmall()
+                    .into_any_element(),
+            };
+            let mut label_color = None;
+            let mut dot = None;
+            let icon = match row {
+                Some(Row::Connection(id)) => {
+                    let config = connections
+                        .upgrade()
+                        .and_then(|c| c.read(cx).get(*id).cloned());
+                    dot = config
+                        .and_then(|config| color_of(config.color, cx))
+                        .map(|color| div().size(px(COLOR_DOT)).rounded_full().bg(color));
+                    let connected = catalog
+                        .upgrade()
+                        .is_some_and(|catalog| catalog.read(cx).is_connected(*id));
+                    let icon = Icon::new(IconName::Server).small();
+                    Some(if connected {
+                        icon.into_any_element()
+                    } else {
+                        icon.text_color(muted).into_any_element()
+                    })
+                }
+                Some(Row::Database { system, .. }) => {
+                    label_color = system.then_some(muted);
+                    Some(Icon::new(IconName::Database).small().into_any_element())
+                }
+                Some(Row::Schema { system, .. }) => {
+                    label_color = system.then_some(muted);
+                    Some(Icon::new(IconName::Layers).small().into_any_element())
+                }
+                Some(Row::Table(table)) => Some(
+                    Icon::new(match table.kind {
+                        TableKind::Table => IconName::Table,
+                        TableKind::View => IconName::Eye,
+                    })
+                    .small()
+                    .into_any_element(),
+                ),
+                Some(Row::SavedQuery(_)) => {
+                    Some(Icon::new(IconName::FileCode).small().into_any_element())
+                }
+                Some(Row::Status(Status::Loading)) => {
+                    label_color = Some(muted);
+                    Some(Spinner::new().small().into_any_element())
+                }
+                Some(Row::Status(Status::Failed(_))) => {
+                    label_color = Some(danger);
+                    Some(
+                        Icon::new(IconName::CircleAlert)
+                            .small()
+                            .text_color(danger)
+                            .into_any_element(),
+                    )
+                }
+                Some(Row::Status(Status::Empty)) => {
+                    label_color = Some(muted);
+                    None
+                }
+                Some(Row::Group) | Some(Row::Folder) | None => {
+                    Some(Icon::new(IconName::Folder).small().into_any_element())
+                }
+            };
+
+            // Double-clicking a table opens its rows; a saved query, a tab.
+            let open = node.and_then(|node| match &node.row {
+                Row::Table(_) => node.scope.clone().map(NavigatorEvent::OpenTable),
+                Row::SavedQuery(id) => Some(NavigatorEvent::OpenQuery(*id)),
+                _ => None,
+            });
+            let open_target = open_target.clone();
+            ListItem::new(item_id)
+                .when_some(open, |item, event| {
+                    let event = Rc::new(event);
+                    item.on_click(move |click, _, cx| {
+                        if click.click_count() == 2 {
+                            let event = event.clone();
+                            open_target
+                                .update(cx, |_, cx| cx.emit((*event).clone()))
+                                .ok();
+                        }
+                    })
+                })
+                .pl(px(TREE_INDENT * entry.depth() as f32) + px(8.))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(chevron)
+                        .children(icon)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when_some(label_color, |this, color| this.text_color(color))
+                                .child(entry.item().label.clone()),
+                        )
+                        .children(dot),
+                )
+        })
+        .context_menu(move |_, entry, menu, _, cx| {
+            let Some(node) = menu_nodes.get(&entry.item().id) else {
+                return menu;
+            };
+            let target = menu_target.clone();
+            let item_id = entry.item().id.clone();
+            // Acting on a row from its menu selects it first, as a click
+            // would, so the highlight and the inspector follow.
+            let action = move |label: &'static str, run: MenuAction| {
+                let target = target.clone();
+                let item_id = item_id.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    target
+                        .update(cx, |this, cx| {
+                            this.select_item(&item_id, cx);
+                            run(this, window, cx)
+                        })
+                        .ok();
+                })
+            };
+            let connected = |id| {
+                menu_catalog
+                    .upgrade()
+                    .is_some_and(|catalog| catalog.read(cx).is_connected(id))
+            };
+            let new_query = node.scope.clone().map(|scope| {
+                action(
+                    "新查詢",
+                    Box::new(move |_, _, cx| cx.emit(NavigatorEvent::NewQuery(scope.clone()))),
+                )
+            });
+            let menu = match new_query {
+                Some(item) => menu.item(item),
+                None => menu,
+            };
+            match &node.row {
+                Row::Connection(id) => {
+                    let id = *id;
+                    let menu = menu.separator();
+                    let menu = if connected(id) {
+                        menu.item(action(
+                            "重新整理",
+                            Box::new(move |this, _, cx| this.refresh(NodeKey::Connection(id), cx)),
+                        ))
+                        .item(action(
+                            "中斷連線",
+                            Box::new(move |this, _, cx| this.close_connection(id, cx)),
+                        ))
+                    } else {
+                        menu.item(action(
+                            "連線",
+                            Box::new(move |this, window, cx| this.open_connection(id, window, cx)),
+                        ))
+                    };
+                    let emit = |event: fn(ConnectionId) -> NavigatorEvent| {
+                        Box::new(
+                            move |_: &mut Navigator,
+                                  _: &mut Window,
+                                  cx: &mut Context<Navigator>| {
+                                cx.emit(event(id))
+                            },
+                        )
+                    };
+                    menu.separator()
+                        .item(action("編輯…", emit(NavigatorEvent::Edit)))
+                        .item(action("複製", emit(NavigatorEvent::Duplicate)))
+                        .separator()
+                        .item(action("刪除…", emit(NavigatorEvent::Delete)).danger())
+                }
+                Row::Database { key, .. } | Row::Schema { key, .. }
+                    if connected(key.connection()) =>
+                {
+                    let key = key.clone();
+                    menu.separator().item(action(
+                        "重新整理",
+                        Box::new(move |this, _, cx| this.refresh(key.clone(), cx)),
+                    ))
+                }
+                Row::Table(table) => {
+                    let name = table.name.clone();
+                    let scope = node.scope.clone();
+                    menu.separator()
+                        .item(action(
+                            "開啟資料",
+                            Box::new(move |_, _, cx| {
+                                if let Some(scope) = scope.clone() {
+                                    cx.emit(NavigatorEvent::OpenTable(scope))
+                                }
+                            }),
+                        ))
+                        .item(PopupMenuItem::new("複製名稱").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
+                        }))
+                }
+                Row::SavedQuery(id) => {
+                    let id = *id;
+                    let emit = |event: fn(QueryId) -> NavigatorEvent| {
+                        Box::new(
+                            move |_: &mut Navigator,
+                                  _: &mut Window,
+                                  cx: &mut Context<Navigator>| {
+                                cx.emit(event(id))
+                            },
+                        )
+                    };
+                    menu.separator()
+                        .item(action("開啟", emit(NavigatorEvent::OpenQuery)))
+                        .item(action("重新命名…", emit(NavigatorEvent::RenameQuery)))
+                        .separator()
+                        .item(action("刪除…", emit(NavigatorEvent::DeleteQuery)).danger())
+                }
+                _ => menu,
+            }
+        })
+        .into_any_element()
+    }
+}
+
+impl Render for Navigator {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.connections.read(cx).items().is_empty() {
+            self.render_empty(cx)
+        } else {
+            self.render_tree(cx)
+        };
+        v_flex()
+            .size_full()
+            .bg(cx.theme().sidebar)
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("連線"),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that would import GPUI's `test` macro over Rust's.
+    use std::collections::HashMap;
+
+    use dataforge_core::{ConnectionConfig, DbKind, QueryId, SavedQuery};
+    use dataforge_driver::{TableInfo, TableKind};
+    use gpui_kit::SharedString;
+
+    use super::{Builder, Built, Row, Status, child_id, connection_item_id};
+    use crate::catalog::{Children, Load, NodeKey};
+
+    fn named(name: &str, group: Option<&str>) -> ConnectionConfig {
+        let mut config = ConnectionConfig::new(DbKind::Postgres);
+        config.name = name.into();
+        config.group = group.map(Into::into);
+        config
+    }
+
+    fn build(
+        connections: &[ConnectionConfig],
+        loads: &HashMap<NodeKey, Load>,
+        expanded: &HashMap<SharedString, bool>,
+    ) -> Built {
+        build_with(connections, &[], loads, expanded)
+    }
+
+    fn build_with(
+        connections: &[ConnectionConfig],
+        queries: &[SavedQuery],
+        loads: &HashMap<NodeKey, Load>,
+        expanded: &HashMap<SharedString, bool>,
+    ) -> Built {
+        let connected = |id| loads.contains_key(&NodeKey::Connection(id));
+        Builder {
+            loads,
+            queries,
+            connected: &connected,
+            expanded,
+            out: Built::default(),
+        }
+        .build(connections)
+    }
+
+    fn labels(items: &[gpui_kit::component::tree::TreeItem]) -> Vec<String> {
+        items.iter().map(|item| item.label.to_string()).collect()
+    }
+
+    #[test]
+    fn ungrouped_connections_come_first_then_groups_by_name() {
+        let built = build(
+            &[
+                named("b", Some("prod")),
+                named("a", None),
+                named("c", Some("dev")),
+                named("d", Some("prod")),
+            ],
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(labels(&built.items), ["a", "dev", "prod"]);
+        assert_eq!(labels(&built.items[2].children), ["b", "d"]);
+    }
+
+    #[test]
+    fn an_expanded_connection_that_is_not_open_shows_collapsed() {
+        let config = named("pg", None);
+        let id = connection_item_id(config.id);
+        let built = build(
+            &[config],
+            &HashMap::new(),
+            &HashMap::from([(id.clone(), true)]),
+        );
+        assert!(!built.items[0].is_expanded());
+        assert!(built.items[0].is_folder());
+        assert_eq!(built.collapsed, [id]);
+    }
+
+    #[test]
+    fn loaded_children_nest_and_unloaded_expanded_nodes_are_queued() {
+        let mut config = named("pg", None);
+        config.database = Some("app".into());
+        let conn = connection_item_id(config.id);
+        let db_key = NodeKey::Database(config.id, "app".into());
+        let public_key = NodeKey::Schema(config.id, "app".into(), "public".into());
+        let mut loads = HashMap::from([
+            (
+                NodeKey::Connection(config.id),
+                Load::Loaded(Children::Databases(vec!["app".into(), "postgres".into()])),
+            ),
+            (
+                db_key.clone(),
+                Load::Loaded(Children::Schemas(vec!["analytics".into(), "public".into()])),
+            ),
+        ]);
+        let expanded = HashMap::from([(conn.clone(), true)]);
+
+        // The default database and its `public` schema open by themselves;
+        // `public` has not been loaded, so it is queued and shows loading.
+        let built = build(&[config.clone()], &loads, &expanded);
+        let databases = &built.items[0].children;
+        assert_eq!(labels(databases), ["app", "postgres"]);
+        assert!(databases[0].is_expanded() && !databases[1].is_expanded());
+        assert_eq!(labels(&databases[0].children), ["analytics", "public"]);
+        let public = &databases[0].children[1];
+        assert_eq!(labels(&public.children), ["載入中…"]);
+        assert_eq!(built.to_load, std::slice::from_ref(&public_key));
+
+        loads.insert(
+            public_key,
+            Load::Loaded(Children::Tables(vec![
+                TableInfo {
+                    name: "users".into(),
+                    kind: TableKind::Table,
+                },
+                TableInfo {
+                    name: "paid".into(),
+                    kind: TableKind::View,
+                },
+            ])),
+        );
+        let built = build(&[config], &loads, &expanded);
+        let public = &built.items[0].children[0].children[1];
+        assert_eq!(labels(&public.children), ["資料表 (1)", "檢視 (1)"]);
+        assert_eq!(labels(&public.children[0].children), ["users"]);
+        assert!(built.to_load.is_empty());
+
+        let users = child_id(&public.children[0].id, 't', "users");
+        let node = &built.nodes[&users];
+        assert!(matches!(&node.row, Row::Table(table) if table.name == "users"));
+        let scope = node.scope.as_ref().unwrap();
+        assert_eq!(scope.database.as_deref(), Some("app"));
+        assert_eq!(scope.schema.as_deref(), Some("public"));
+    }
+
+    #[test]
+    fn a_failed_load_shows_its_error() {
+        let config = named("pg", None);
+        let conn = connection_item_id(config.id);
+        let loads = HashMap::from([(
+            NodeKey::Connection(config.id),
+            Load::Failed("password authentication failed".into()),
+        )]);
+        let built = build(&[config], &loads, &HashMap::from([(conn, true)]));
+        let status = &built.items[0].children[0];
+        assert_eq!(status.label.as_ref(), "password authentication failed");
+        assert!(matches!(
+            built.nodes[&status.id].row,
+            Row::Status(Status::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn saved_queries_sit_under_their_connection_and_orphans_at_the_root() {
+        let config = named("pg", None);
+        let conn = connection_item_id(config.id);
+        let query = |name: &str, connection| SavedQuery {
+            id: QueryId::new(),
+            connection,
+            database: Some("app".into()),
+            name: name.into(),
+            sql: "SELECT 1".into(),
+        };
+        let mine = query("daily", Some(config.id));
+        let orphan = query("old", None);
+        let loads = HashMap::from([(
+            NodeKey::Connection(config.id),
+            Load::Loaded(Children::Databases(vec!["app".into()])),
+        )]);
+        let folder = child_id(&conn, 'Q', "");
+        let expanded = HashMap::from([(conn.clone(), true), (folder.clone(), true)]);
+        let built = build_with(&[config], &[mine.clone(), orphan], &loads, &expanded);
+
+        assert_eq!(labels(&built.items), ["pg", "未指定連線的查詢 (1)"]);
+        let children = &built.items[0].children;
+        assert_eq!(labels(children), ["app", "查詢 (1)"]);
+        let saved = &children[1].children[0];
+        assert_eq!(saved.label.as_ref(), "daily");
+        let node = &built.nodes[&saved.id];
+        assert!(matches!(node.row, Row::SavedQuery(id) if id == mine.id));
+        assert_eq!(
+            node.scope.as_ref().unwrap().database.as_deref(),
+            Some("app")
+        );
+    }
+}

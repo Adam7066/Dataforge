@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+
+[workspace.dependencies]
+dataforge-core = { path = "crates/dataforge-core" }
+
+dataforge-driver = { path = "crates/dataforge-driver" }
+dataforge-store = { path = "crates/dataforge-store" }
+
+gpui-kit = { version = "1.0.0", features = ["tree-sitter-sql"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+keyring = "4.2"
+directories = "6"
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls"] }
+tempfile = "3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }

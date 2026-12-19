@@ -1,1 +1,52 @@
 # Dataforge
+
+輕量、快速的原生資料庫管理工具，支援 macOS、Windows 與 Linux。以 Rust 和 [GPUI Kit](https://gpui-kit.com/) 開發。
+
+支援 **MySQL 5.7+**、**MariaDB 10.6+**、**PostgreSQL 12+**。
+
+![Dataforge 主畫面：左欄連線與物件樹、中間資料表內容、右欄 DDL](.github/screenshot.png)
+
+## 功能
+
+- 管理多組連線，可分組、加顏色標籤；密碼存在系統鑰匙圈
+- 樹狀瀏覽資料庫與資料表，分頁檢視資料
+- SQL 編輯器有語法高亮，查詢結果邊收邊顯示，大量資料也不卡
+- 唯讀連線，以及危險語句（例如：沒有 WHERE 的 UPDATE / DELETE、DROP）執行前確認，避免誤改正式環境
+- 儲存常用查詢、保留查詢歷史，快速搜尋資料表與查詢
+
+## 從原始碼建置
+
+需要 [Rust](https://rustup.rs/)。專案用 `rust-toolchain.toml` 鎖定版本，rustup 會自動安裝對應的工具鏈。
+
+- **macOS**：需要 Xcode Command Line Tools（`xcode-select --install`）
+- **Windows**：需要 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，安裝時勾選「使用 C++ 的桌面開發」
+- **Linux**：需要 Vulkan 驅動程式；要記住密碼的話，需要 GNOME Keyring 或 KWallet。
+  - Debian / Ubuntu 編譯需要的套件：
+    ```sh
+    sudo apt install -y build-essential pkg-config libfontconfig-dev \
+      libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
+    ```
+  - Arch Linux 編譯需要的套件：
+    ```sh
+    sudo pacman -S --needed base-devel fontconfig wayland libxkbcommon-x11 \
+      libx11 vulkan-icd-loader
+    ```
+
+```sh
+git clone https://github.com/Adam7066/Dataforge.git
+cd Dataforge
+cargo run -p dataforge-app --release
+```
+
+要打包成可安裝的 App，在對應的平台上執行，產出會放在 `target/package/`：
+
+- **macOS** 產生 `Dataforge.app` 與 zip
+  - `scripts/package-macos.sh`
+- **Linux** 產生含安裝腳本的 tar.gz
+  - `scripts/package-linux.sh`
+- **Windows** 產生含 `Dataforge.exe` 的 zip
+  - `powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1`
+
+## 授權
+
+本專案以 [MIT License](LICENSE) 授權。

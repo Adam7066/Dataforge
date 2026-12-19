@@ -1,0 +1,17 @@
+/target
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Local stores and scratch output
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+
+# Local-only: planning notes
+/docs/

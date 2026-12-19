@@ -1,0 +1,116 @@
+// Release builds on Windows are GUI apps: no console window behind them.
+// Debug builds keep the console for logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use gpui_kit::*;
+use tracing_subscriber::EnvFilter;
+
+use std::sync::Arc;
+
+use dataforge_app::{
+    app_menu, assets, connections::Connections, runtime, workspace, workspace::Workspace,
+};
+use dataforge_store::{KeyringSecrets, MemorySecrets, SecretStore, Store};
+use gpui_kit::component::{WindowExt as _, notification::Notification};
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    runtime::init();
+    let (store, store_error) = open_store();
+    let secrets = secret_store();
+
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            #[cfg(target_os = "macos")]
+            set_dock_icon();
+            // The components' own text (sort buttons, dialog buttons, …).
+            gpui_kit::component::set_locale("zh-TW");
+            workspace::init(cx);
+            app_menu::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1280.), px(800.)),
+                    cx,
+                ))),
+                // Wayland matches the window to dataforge.desktop by this.
+                app_id: Some("dataforge".into()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Dataforge".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let connections = cx.new(|cx| Connections::new(store, secrets, cx));
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                if let Some(err) = store_error {
+                    window.push_notification(
+                        Notification::error(format!("{err}。這次的變更不會被保存。"))
+                            .title("無法開啟本機資料庫")
+                            .autohide(false),
+                        cx,
+                    );
+                }
+                cx.new(|cx| Workspace::new(connections, window, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}
+
+/// The settings store. `DATAFORGE_STORE` points it at another file, e.g. for
+/// screenshots or experiments that must not touch real settings. If the file
+/// cannot be opened the app still starts, on an in-memory store.
+fn open_store() -> (Store, Option<String>) {
+    let opened = match std::env::var_os("DATAFORGE_STORE") {
+        Some(path) => Store::open(std::path::Path::new(&path)),
+        None => Store::open_default(),
+    };
+    match opened {
+        Ok(store) => (store, None),
+        Err(err) => {
+            tracing::error!("opening settings store: {err}");
+            let store = Store::open_in_memory().expect("in-memory SQLite always opens");
+            (store, Some(err.to_string()))
+        }
+    }
+}
+
+/// The OS keyring, or memory when `DATAFORGE_SECRETS=memory`.
+fn secret_store() -> Arc<dyn SecretStore> {
+    match std::env::var("DATAFORGE_SECRETS").as_deref() {
+        Ok("memory") => Arc::new(MemorySecrets::default()),
+        _ => Arc::new(KeyringSecrets),
+    }
+}
+
+/// The Dock shows a bundle's icon from Info.plist; a bare binary (cargo run)
+/// has none, so set it from the same artwork.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AllocAnyThread as _, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../../../packaging/icons/dataforge.png"));
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    // SAFETY: called on the main thread with a valid image.
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+}

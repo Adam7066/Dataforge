@@ -1,0 +1,38 @@
+[package]
+name = "dataforge-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dataforge"
+path = "src/main.rs"
+
+[features]
+# Lets `gpui_kit::driver` script the running app (clicks, screenshots) in debug builds.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+dataforge-core.workspace = true
+dataforge-store.workspace = true
+dataforge-driver.workspace = true
+gpui-kit.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Sets the Dock icon when running outside an .app bundle (cargo run).
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[build-dependencies]
+winresource = "0.1.34"

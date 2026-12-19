@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Dataforge
+GenericName=Database Client
+GenericName[zh_TW]=資料庫管理工具
+Comment=MySQL and PostgreSQL client
+Comment[zh_TW]=MySQL 與 PostgreSQL 資料庫管理工具
+Exec=dataforge
+Icon=dataforge
+Terminal=false
+Categories=Development;Database;
+Keywords=database;sql;mysql;postgresql;
+StartupWMClass=dataforge

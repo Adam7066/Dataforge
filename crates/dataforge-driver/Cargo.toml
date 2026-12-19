@@ -1,0 +1,24 @@
+[package]
+name = "dataforge-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dataforge-core.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+rustls.workspace = true
+mysql_async.workspace = true
+thiserror.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
+# rustls' crypto (AWS-LC) needs NASM on Windows x86-64; its pre-assembled
+# objects let a plain Visual Studio C++ toolchain build it instead.
+aws-lc-sys = { version = "0.48", features = ["prebuilt-nasm"] }
