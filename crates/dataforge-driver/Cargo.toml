@@ -10,6 +10,7 @@ dataforge-core.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
+webpki-roots.workspace = true
 rustls.workspace = true
 mysql_async.workspace = true
 # Column origins tell a query tab which table its rows come from.
@@ -21,6 +22,9 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile.workspace = true
+# Certificates for the TLS file tests, made when they run.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [target.'cfg(windows)'.dependencies]
 # rustls' crypto (AWS-LC) needs NASM on Windows x86-64; its pre-assembled

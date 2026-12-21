@@ -36,6 +36,8 @@ directories = "6"
 tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# Trusted CAs for verified TLS without a CA file; the bundle mysql_async uses.
+webpki-roots = "1"
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls"] }
 tempfile = "3"
 # The editor's completion types; the version gpui-kit uses.

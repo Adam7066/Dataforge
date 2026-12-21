@@ -53,6 +53,9 @@ pub enum DriverError {
     MySql(String),
     #[error("{0}")]
     Sqlite(String),
+    /// A certificate file that cannot be read or used.
+    #[error("{0}")]
+    Tls(String),
 }
 
 impl From<tokio_postgres::Error> for DriverError {
@@ -493,7 +496,7 @@ impl QueryConnection {
     /// A handle that stops the statement this connection is running.
     pub fn canceller(&self) -> Canceller {
         Canceller(match &self.backend {
-            QueryBackend::Postgres(client) => CancelTarget::Postgres(client.cancel_token()),
+            QueryBackend::Postgres(client) => CancelTarget::Postgres(client.canceller()),
             QueryBackend::MySql(conn) => {
                 let (id, admin) = conn.killer();
                 CancelTarget::MySql(id, admin)
@@ -505,7 +508,7 @@ impl QueryConnection {
 
 #[derive(Clone)]
 enum CancelTarget {
-    Postgres(tokio_postgres::CancelToken),
+    Postgres(postgres::Cancel),
     MySql(u32, mysql_async::Pool),
     Sqlite(Arc<rusqlite::InterruptHandle>),
 }
@@ -520,7 +523,7 @@ impl Canceller {
     pub async fn cancel(&self) -> Result<(), DriverError> {
         within(METADATA_TIMEOUT, async {
             match &self.0 {
-                CancelTarget::Postgres(token) => postgres::cancel(token).await,
+                CancelTarget::Postgres(target) => postgres::cancel(target).await,
                 CancelTarget::MySql(id, admin) => mysql::kill(*id, admin).await,
                 CancelTarget::Sqlite(handle) => {
                     handle.interrupt();

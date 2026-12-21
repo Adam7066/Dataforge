@@ -72,12 +72,27 @@ async fn mysql_connects_with_and_without_tls() {
     if !enabled() {
         return;
     }
-    for ssl in SslMode::ALL {
+    for ssl in [SslMode::Disable, SslMode::Prefer, SslMode::Require] {
         let info = test_connection(&config(DbKind::MySql, 3306, ssl), Some("dataforge"))
             .await
             .unwrap_or_else(|err| panic!("{ssl:?}: {err}"));
         assert!(info.version.starts_with("8.4"), "{ssl:?}: {}", info.version);
     }
+}
+
+#[tokio::test]
+async fn mysql_verify_full_refuses_its_self_signed_certificate() {
+    if !enabled() {
+        return;
+    }
+    // MySQL generates its own CA at first start; nothing trusts it.
+    let err = test_connection(
+        &config(DbKind::MySql, 3306, SslMode::VerifyFull),
+        Some("dataforge"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DriverError::MySql(_)), "{err}");
 }
 
 #[tokio::test]

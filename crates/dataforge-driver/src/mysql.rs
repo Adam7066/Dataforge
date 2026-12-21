@@ -1,8 +1,8 @@
 use dataforge_core::{ConnectionConfig, DbKind, SslMode};
 use futures_util::StreamExt as _;
 use mysql_async::{
-    Column, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, SslOpts, Value,
-    consts::ColumnType, prelude::Queryable as _,
+    ClientIdentity, Column, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, SslOpts,
+    Value, consts::ColumnType, prelude::Queryable as _,
 };
 use tokio::sync::{Mutex, mpsc::UnboundedSender};
 
@@ -11,6 +11,7 @@ use crate::model::{
     TableStructure, count_sql, select_sql,
 };
 use crate::query::{Outcome, QueryEvent, RowSender};
+use crate::tls::{self, TlsFiles};
 use crate::{CONNECT_TIMEOUT, DriverError, TableInfo, TableKind};
 
 /// The server's code for a statement stopped by `KILL QUERY`.
@@ -59,15 +60,24 @@ impl Session {
         config: &ConnectionConfig,
         password: Option<&str>,
     ) -> Result<Self, DriverError> {
+        if !config.kind.ssl_modes().contains(&config.ssl_mode) {
+            return Err(DriverError::Tls(
+                "MySQL 與 MariaDB 連線不支援「驗證 CA」，請改用「驗證 CA 與主機名稱」".to_owned(),
+            ));
+        }
+        let files = tls::TlsFiles::load(config)?;
+        let tls = Some(&files);
         let session = match config.ssl_mode {
-            SslMode::Disable => Self::open(config, password, false).await?,
-            SslMode::Require => Self::open(config, password, true).await?,
+            SslMode::Disable => Self::open(config, password, None).await?,
+            SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+                Self::open(config, password, tls).await?
+            }
             // MySQL has no "prefer" handshake: try TLS, and fall back to plain
             // only when the server says it does not offer TLS at all.
-            SslMode::Prefer => match Self::open(config, password, true).await {
+            SslMode::Prefer => match Self::open(config, password, tls).await {
                 Err(mysql_async::Error::Driver(
                     mysql_async::DriverError::NoClientSslFlagFromServer,
-                )) => Self::open(config, password, false).await?,
+                )) => Self::open(config, password, None).await?,
                 other => other?,
             },
         };
@@ -79,9 +89,9 @@ impl Session {
     async fn open(
         config: &ConnectionConfig,
         password: Option<&str>,
-        encrypt: bool,
+        tls: Option<&TlsFiles>,
     ) -> Result<Self, mysql_async::Error> {
-        let options = options(config, password, encrypt);
+        let options = options(config, password, tls);
         let pool = Pool::new(options.clone());
         match pool.get_conn().await {
             Ok(conn) => {
@@ -478,12 +488,13 @@ fn query_error(error: mysql_async::Error) -> DriverError {
     }
 }
 
-fn options(config: &ConnectionConfig, password: Option<&str>, encrypt: bool) -> OptsBuilder {
-    let ssl = encrypt.then(|| {
-        SslOpts::default()
-            .with_danger_accept_invalid_certs(true)
-            .with_danger_skip_domain_validation(true)
-    });
+/// What to connect with; `tls` is `None` for an unencrypted connection.
+fn options(
+    config: &ConnectionConfig,
+    password: Option<&str>,
+    tls: Option<&TlsFiles>,
+) -> OptsBuilder {
+    let ssl = tls.map(|files| ssl_options(config.ssl_mode, files));
     let constraints = PoolConstraints::new(0, POOL_MAX).expect("0 <= POOL_MAX");
     OptsBuilder::default()
         .ip_or_hostname(config.host.clone())
@@ -494,6 +505,29 @@ fn options(config: &ConnectionConfig, password: Option<&str>, encrypt: bool) -> 
         .prefer_socket(false)
         .ssl_opts(ssl)
         .pool_opts(PoolOpts::default().with_constraints(constraints))
+}
+
+/// mysql_async's TLS settings for `mode`, with the files already read and
+/// checked by [`TlsFiles::load`]; it parses them again the same way.
+fn ssl_options(mode: SslMode, files: &TlsFiles) -> SslOpts {
+    let identity = files.identity.as_ref().map(|(cert, key)| {
+        ClientIdentity::new(cert.bytes.clone().into(), key.bytes.clone().into())
+    });
+    let ssl = SslOpts::default().with_client_identity(identity);
+    if !mode.verifies() {
+        return ssl
+            .with_danger_accept_invalid_certs(true)
+            .with_danger_skip_domain_validation(true);
+    }
+    // Without a CA file, the Mozilla roots mysql_async builds in.
+    let ssl = match &files.ca {
+        Some(ca) => ssl
+            .with_root_certs(vec![ca.bytes.clone().into()])
+            .with_disable_built_in_roots(true),
+        None => ssl,
+    };
+    // Only `VerifyFull` gets here: see `DbKind::ssl_modes`.
+    ssl
 }
 
 /// The wire type named the way SQL spells it. The protocol reports TEXT as

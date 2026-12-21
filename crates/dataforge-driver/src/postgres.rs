@@ -27,6 +27,8 @@ pub(crate) struct Session {
     config: tokio_postgres::Config,
     /// The database the session first connected to.
     home: String,
+    /// TLS with the connection's certificate files, read once.
+    tls: MakeRustlsConnect,
     clients: Mutex<HashMap<String, Arc<Client>>>,
 }
 
@@ -44,7 +46,7 @@ impl Session {
             .ssl_mode(match config.ssl_mode {
                 SslMode::Disable => PgSslMode::Disable,
                 SslMode::Prefer => PgSslMode::Prefer,
-                SslMode::Require => PgSslMode::Require,
+                SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => PgSslMode::Require,
             });
         if let Some(password) = password {
             pg.password(password);
@@ -53,9 +55,12 @@ impl Session {
             .database
             .clone()
             .unwrap_or_else(|| MAINTENANCE_DB.to_owned());
-        let client = open(&pg, &home).await?;
+        let files = tls::TlsFiles::load(config)?;
+        let tls = MakeRustlsConnect::new(tls::client_config(config.ssl_mode, &files)?);
+        let client = open(&pg, &home, &tls).await?;
         Ok(Self {
             config: pg,
+            tls,
             clients: Mutex::new(HashMap::from([(home.clone(), client)])),
             home,
         })
@@ -70,7 +75,7 @@ impl Session {
         {
             return Ok(client.clone());
         }
-        let client = tokio::time::timeout(CONNECT_TIMEOUT, open(&self.config, database))
+        let client = tokio::time::timeout(CONNECT_TIMEOUT, open(&self.config, database, &self.tls))
             .await
             .map_err(|_| DriverError::Timeout)??;
         clients.insert(database.to_owned(), client.clone());
@@ -173,7 +178,7 @@ impl Session {
         read_only: bool,
     ) -> Result<QueryClient, DriverError> {
         let database = database.unwrap_or(&self.home);
-        let client = tokio::time::timeout(CONNECT_TIMEOUT, open(&self.config, database))
+        let client = tokio::time::timeout(CONNECT_TIMEOUT, open(&self.config, database, &self.tls))
             .await
             .map_err(|_| DriverError::Timeout)??;
         if read_only {
@@ -181,7 +186,10 @@ impl Session {
                 .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
                 .await?;
         }
-        let cancel = client.cancel_token();
+        let cancel = Cancel {
+            token: client.cancel_token(),
+            tls: self.tls.clone(),
+        };
         Ok(QueryClient { client, cancel })
     }
 
@@ -586,11 +594,20 @@ fn decode_bytea(text: &str) -> Vec<u8> {
 /// A query tab's own connection.
 pub(crate) struct QueryClient {
     client: Arc<Client>,
-    cancel: CancelToken,
+    cancel: Cancel,
+}
+
+/// What stops a query client's statement: its token, and the TLS it
+/// connected with, which a server requiring client certificates asks for
+/// again on the cancel connection.
+#[derive(Clone)]
+pub(crate) struct Cancel {
+    token: CancelToken,
+    tls: MakeRustlsConnect,
 }
 
 impl QueryClient {
-    pub(crate) fn cancel_token(&self) -> CancelToken {
+    pub(crate) fn canceller(&self) -> Cancel {
         self.cancel.clone()
     }
 
@@ -727,9 +744,8 @@ fn single_table(columns: &[tokio_postgres::Column]) -> Option<u32> {
 }
 
 /// Ask the server to stop whatever `token`'s connection is running.
-pub(crate) async fn cancel(token: &CancelToken) -> Result<(), DriverError> {
-    let tls = MakeRustlsConnect::new(tls::encrypt_without_verification());
-    Ok(token.cancel_query(tls).await?)
+pub(crate) async fn cancel(target: &Cancel) -> Result<(), DriverError> {
+    Ok(target.token.cancel_query(target.tls.clone()).await?)
 }
 
 /// The server's message with where it points in `sql`, its detail, and its
@@ -756,11 +772,14 @@ fn query_error(error: tokio_postgres::Error, sql: &str) -> DriverError {
     DriverError::Postgres(message)
 }
 
-async fn open(config: &tokio_postgres::Config, database: &str) -> Result<Arc<Client>, DriverError> {
+async fn open(
+    config: &tokio_postgres::Config,
+    database: &str,
+    tls: &MakeRustlsConnect,
+) -> Result<Arc<Client>, DriverError> {
     let mut config = config.clone();
     config.dbname(database);
-    let tls = MakeRustlsConnect::new(tls::encrypt_without_verification());
-    let (client, connection) = config.connect(tls).await?;
+    let (client, connection) = config.connect(tls.clone()).await?;
     // Runs until the client is dropped or the server goes away; either way
     // the client reports `is_closed` and the next use reconnects.
     tokio::spawn(connection);

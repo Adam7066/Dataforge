@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use dataforge_core::{ConnectionConfig, ConnectionId, PasswordMode, SslMode};
+use dataforge_core::{ConnectionConfig, ConnectionId, PasswordMode};
 use dataforge_driver::{TableKind, TableRef, TableStructure};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -106,11 +106,7 @@ impl Inspector {
     }
 
     fn render_connection(&self, config: ConnectionConfig, cx: &App) -> AnyElement {
-        let ssl = match config.ssl_mode {
-            SslMode::Disable => "停用",
-            SslMode::Prefer => "可用時加密",
-            SslMode::Require => "必須加密",
-        };
+        let ssl = crate::connection_dialog::ssl_label(config.ssl_mode);
         let password = match config.password_mode {
             PasswordMode::Keyring => "存在系統鑰匙圈",
             PasswordMode::AskEveryTime => "每次連線時詢問",

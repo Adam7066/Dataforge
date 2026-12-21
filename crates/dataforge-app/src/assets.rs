@@ -15,6 +15,7 @@ gpui_kit::assets::icon_assets!(
         Key,
         FileCode,
         Folder,
+        FolderOpen,
         Plus,
         PanelLeft,
         PanelRight,

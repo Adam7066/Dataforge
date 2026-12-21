@@ -3,6 +3,8 @@
 
 pub mod layout;
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -57,6 +59,23 @@ impl DbKind {
     /// Whether the engine speaks the MySQL protocol and dialect.
     pub fn is_mysql_family(self) -> bool {
         matches!(self, DbKind::MySql | DbKind::MariaDb)
+    }
+
+    /// The SSL modes its driver can honour; none for SQLite. mysql_async
+    /// 0.37 cannot check a certificate's CA while skipping its host name (it
+    /// matches rustls' error text, which has since changed), so MySQL has no
+    /// `VerifyCa`.
+    pub fn ssl_modes(self) -> &'static [SslMode] {
+        match self {
+            DbKind::Postgres => &SslMode::ALL,
+            DbKind::MySql | DbKind::MariaDb => &[
+                SslMode::Disable,
+                SslMode::Prefer,
+                SslMode::Require,
+                SslMode::VerifyFull,
+            ],
+            DbKind::Sqlite => &[],
+        }
     }
 }
 
@@ -149,19 +168,46 @@ pub enum PasswordMode {
     AskEveryTime,
 }
 
-/// Transport encryption. `Prefer` and `Require` encrypt without verifying the
-/// server certificate, as libpq does; certificate verification needs a CA
-/// file and arrives with the SSL settings in Phase 2.
+/// Transport encryption, named after libpq's `sslmode`. `Prefer` and
+/// `Require` encrypt without verifying the server certificate, as libpq does.
+/// `VerifyCa` checks that the certificate chains to a trusted CA, and
+/// `VerifyFull` also that it was issued for the host connected to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SslMode {
     Disable,
     #[default]
     Prefer,
     Require,
+    VerifyCa,
+    VerifyFull,
 }
 
 impl SslMode {
-    pub const ALL: [SslMode; 3] = [SslMode::Disable, SslMode::Prefer, SslMode::Require];
+    pub const ALL: [SslMode; 5] = [
+        SslMode::Disable,
+        SslMode::Prefer,
+        SslMode::Require,
+        SslMode::VerifyCa,
+        SslMode::VerifyFull,
+    ];
+
+    /// Whether the server certificate is checked against trusted CAs.
+    pub fn verifies(self) -> bool {
+        matches!(self, SslMode::VerifyCa | SslMode::VerifyFull)
+    }
+}
+
+/// Certificate files for TLS, each PEM (certificates may also be DER).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SslFiles {
+    /// The CAs trusted in the verifying modes; `None` trusts the Mozilla
+    /// root bundle. Unused when the mode does not verify.
+    pub ca_cert: Option<PathBuf>,
+    /// A certificate to present to the server, with its private key.
+    pub client_cert: Option<PathBuf>,
+    /// An unencrypted private key for [`Self::client_cert`].
+    pub client_key: Option<PathBuf>,
 }
 
 /// A label colour that marks a connection in the navigator, e.g. red for
@@ -204,6 +250,9 @@ pub struct ConnectionConfig {
     /// Database to open first; `None` uses the server default.
     pub database: Option<String>,
     pub ssl_mode: SslMode,
+    /// Missing from connections saved before it existed.
+    #[serde(default)]
+    pub ssl_files: SslFiles,
     pub color: ConnectionColor,
     /// Refuse statements that change data or schema.
     pub read_only: bool,
@@ -226,6 +275,7 @@ impl ConnectionConfig {
             password_mode: PasswordMode::default(),
             database: None,
             ssl_mode: SslMode::default(),
+            ssl_files: SslFiles::default(),
             color: ConnectionColor::default(),
             read_only: false,
         }
@@ -279,5 +329,13 @@ mod tests {
         assert_ne!(copy.id, original.id);
         assert_eq!(copy.host, "db.internal");
         assert_eq!(copy.name, "copy");
+    }
+
+    #[test]
+    fn a_connection_saved_before_ssl_files_loads_without_them() {
+        let mut json = serde_json::to_value(ConnectionConfig::new(DbKind::Postgres)).unwrap();
+        json.as_object_mut().unwrap().remove("ssl_files");
+        let config: ConnectionConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(config.ssl_files, SslFiles::default());
     }
 }
