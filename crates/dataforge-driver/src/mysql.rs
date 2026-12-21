@@ -59,6 +59,7 @@ impl Session {
     pub(crate) async fn connect(
         config: &ConnectionConfig,
         password: Option<&str>,
+        via: Option<u16>,
     ) -> Result<Self, DriverError> {
         if !config.kind.ssl_modes().contains(&config.ssl_mode) {
             return Err(DriverError::Tls(
@@ -68,16 +69,16 @@ impl Session {
         let files = tls::TlsFiles::load(config)?;
         let tls = Some(&files);
         let session = match config.ssl_mode {
-            SslMode::Disable => Self::open(config, password, None).await?,
+            SslMode::Disable => Self::open(config, password, None, via).await?,
             SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
-                Self::open(config, password, tls).await?
+                Self::open(config, password, tls, via).await?
             }
             // MySQL has no "prefer" handshake: try TLS, and fall back to plain
             // only when the server says it does not offer TLS at all.
-            SslMode::Prefer => match Self::open(config, password, tls).await {
+            SslMode::Prefer => match Self::open(config, password, tls, via).await {
                 Err(mysql_async::Error::Driver(
                     mysql_async::DriverError::NoClientSslFlagFromServer,
-                )) => Self::open(config, password, None).await?,
+                )) => Self::open(config, password, None, via).await?,
                 other => other?,
             },
         };
@@ -90,8 +91,9 @@ impl Session {
         config: &ConnectionConfig,
         password: Option<&str>,
         tls: Option<&TlsFiles>,
+        via: Option<u16>,
     ) -> Result<Self, mysql_async::Error> {
-        let options = options(config, password, tls);
+        let options = options(config, password, tls, via);
         let pool = Pool::new(options.clone());
         match pool.get_conn().await {
             Ok(conn) => {
@@ -488,17 +490,31 @@ fn query_error(error: mysql_async::Error) -> DriverError {
     }
 }
 
-/// What to connect with; `tls` is `None` for an unencrypted connection.
+/// What to connect with; `tls` is `None` for an unencrypted connection, and
+/// `via` the loopback port of an SSH tunnel to go through.
 fn options(
     config: &ConnectionConfig,
     password: Option<&str>,
     tls: Option<&TlsFiles>,
+    via: Option<u16>,
 ) -> OptsBuilder {
-    let ssl = tls.map(|files| ssl_options(config.ssl_mode, files));
+    let ssl = tls.map(|files| {
+        let ssl = ssl_options(config.ssl_mode, files);
+        // Through a tunnel the certificate still names the server, not
+        // the loopback address the connection goes to.
+        match via {
+            Some(_) => ssl.with_danger_tls_hostname_override(Some(config.host.clone())),
+            None => ssl,
+        }
+    });
+    let (host, port) = match via {
+        Some(port) => ("127.0.0.1".to_owned(), port),
+        None => (config.host.clone(), config.port),
+    };
     let constraints = PoolConstraints::new(0, POOL_MAX).expect("0 <= POOL_MAX");
     OptsBuilder::default()
-        .ip_or_hostname(config.host.clone())
-        .tcp_port(config.port)
+        .ip_or_hostname(host)
+        .tcp_port(port)
         .user(Some(config.username.clone()))
         .pass(password.map(str::to_owned))
         .db_name(config.database.clone())

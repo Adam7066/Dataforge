@@ -15,6 +15,7 @@ mod postgres;
 mod query;
 pub mod sql;
 mod sqlite;
+mod ssh;
 mod tls;
 
 pub use model::{
@@ -23,6 +24,7 @@ pub use model::{
 };
 pub use plan::{ExplainMode, Plan, PlanNode, PlanWarning};
 pub use query::{Outcome, QueryEvent};
+pub use ssh::host_aliases;
 
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -56,6 +58,9 @@ pub enum DriverError {
     /// A certificate file that cannot be read or used.
     #[error("{0}")]
     Tls(String),
+    /// The SSH tunnel could not be started.
+    #[error("{0}")]
+    Ssh(String),
 }
 
 impl From<tokio_postgres::Error> for DriverError {
@@ -178,23 +183,33 @@ pub struct Session {
     kind: DbKind,
     backend: Arc<Backend>,
     server_version: Arc<str>,
+    /// Kept for as long as any clone or query connection uses it.
+    tunnel: Option<Arc<ssh::Tunnel>>,
 }
 
 impl Session {
-    /// Connect with `config`, failing after [`CONNECT_TIMEOUT`].
+    /// Connect with `config`, failing after [`CONNECT_TIMEOUT`] (and as long
+    /// again for its SSH tunnel, when it has one).
     pub async fn connect(
         config: &ConnectionConfig,
         password: Option<&str>,
     ) -> Result<Self, DriverError> {
+        // The tunnel has its own time limit, so a failure says what ssh
+        // reported rather than only that time ran out.
+        let tunnel = match config.tunnel() {
+            Some(alias) => Some(ssh::Tunnel::open(alias, &config.host, config.port).await?),
+            None => None,
+        };
+        let via = tunnel.as_ref().map(|tunnel| tunnel.local_port());
         let attempt = async {
-            Ok::<_, DriverError>(match config.kind {
+            let (backend, version) = match config.kind {
                 DbKind::Postgres => {
-                    let session = postgres::Session::connect(config, password).await?;
+                    let session = postgres::Session::connect(config, password, via).await?;
                     let version = session.server_version().await?;
                     (Backend::Postgres(session), version)
                 }
                 DbKind::MySql | DbKind::MariaDb => {
-                    let session = mysql::Session::connect(config, password).await?;
+                    let session = mysql::Session::connect(config, password, via).await?;
                     let version = session.server_version().await?;
                     (Backend::MySql(session), version)
                 }
@@ -203,15 +218,33 @@ impl Session {
                     let version = session.server_version();
                     (Backend::Sqlite(session), version)
                 }
-            })
+            };
+            Ok::<_, DriverError>((backend, version))
         };
-        let (backend, version) = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
+        let connected = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
             .await
-            .map_err(|_| DriverError::Timeout)??;
+            .map_err(|_| DriverError::Timeout)
+            .and_then(|result| result);
+        let (backend, version) = match (connected, &tunnel) {
+            (Ok(connected), _) => connected,
+            // Through a tunnel, a database the SSH host cannot reach shows
+            // up only as a reset; ssh says why.
+            (Err(err), Some(tunnel)) => {
+                return Err(match tunnel.forward_error() {
+                    Some(reason) => DriverError::Ssh(format!(
+                        "SSH 主機連不到 {}:{}：{reason}",
+                        config.host, config.port
+                    )),
+                    None => err,
+                });
+            }
+            (Err(err), None) => return Err(err),
+        };
         Ok(Self {
             kind: config.kind,
             backend: Arc::new(backend),
             server_version: version.into(),
+            tunnel,
         })
     }
 
@@ -356,6 +389,7 @@ impl Session {
         Ok(QueryConnection {
             backend,
             dialect: self.plan_dialect(),
+            _tunnel: self.tunnel.clone(),
         })
     }
 
@@ -388,6 +422,8 @@ enum QueryBackend {
 pub struct QueryConnection {
     backend: QueryBackend,
     dialect: plan::Dialect,
+    /// A query tab can outlive its session's other users.
+    _tunnel: Option<Arc<ssh::Tunnel>>,
 }
 
 impl QueryConnection {

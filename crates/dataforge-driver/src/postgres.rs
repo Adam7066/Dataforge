@@ -33,14 +33,24 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// Connect to `config`'s server, or through the SSH tunnel listening on
+    /// loopback port `via`.
     pub(crate) async fn connect(
         config: &ConnectionConfig,
         password: Option<&str>,
+        via: Option<u16>,
     ) -> Result<Self, DriverError> {
         let mut pg = tokio_postgres::Config::new();
-        pg.host(&config.host)
-            .port(config.port)
-            .user(&config.username)
+        // Through a tunnel the host still names the server for TLS, while
+        // the connection goes to the tunnel's address.
+        pg.host(&config.host);
+        if let Some(port) = via {
+            pg.hostaddr(std::net::Ipv4Addr::LOCALHOST.into());
+            pg.port(port);
+        } else {
+            pg.port(config.port);
+        }
+        pg.user(&config.username)
             .application_name("Dataforge")
             .connect_timeout(CONNECT_TIMEOUT)
             .ssl_mode(match config.ssl_mode {

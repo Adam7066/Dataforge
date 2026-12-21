@@ -253,6 +253,10 @@ pub struct ConnectionConfig {
     /// Missing from connections saved before it existed.
     #[serde(default)]
     pub ssl_files: SslFiles,
+    /// The `~/.ssh/config` host alias to tunnel through, if any. The host
+    /// and port are then where the database is as that host sees it.
+    #[serde(default)]
+    pub ssh_host: Option<String>,
     pub color: ConnectionColor,
     /// Refuse statements that change data or schema.
     pub read_only: bool,
@@ -276,6 +280,7 @@ impl ConnectionConfig {
             database: None,
             ssl_mode: SslMode::default(),
             ssl_files: SslFiles::default(),
+            ssh_host: None,
             color: ConnectionColor::default(),
             read_only: false,
         }
@@ -288,6 +293,12 @@ impl ConnectionConfig {
         } else {
             format!("{}:{}", self.host, self.port)
         }
+    }
+
+    /// The SSH alias the connection goes through; never for a file.
+    pub fn tunnel(&self) -> Option<&str> {
+        let alias = self.ssh_host.as_deref()?.trim();
+        (!self.kind.is_file() && !alias.is_empty()).then_some(alias)
     }
 
     /// A copy with a new identity, for "Duplicate".

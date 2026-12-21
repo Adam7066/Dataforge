@@ -17,7 +17,8 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     form::{Field, Form},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState, MoveDown},
+    list::{ListDelegate, ListItem, ListState},
     radio::RadioGroup,
     select::{Select, SelectEvent, SelectItem, SelectState},
     switch::Switch,
@@ -33,12 +34,25 @@ use crate::runtime;
 
 const DIALOG_WIDTH: f32 = 560.;
 
-/// The dialog's tabs: what every connection needs, and SSL, which most
-/// leave at its default.
+/// The dialog's tabs: what every connection needs, then SSL and SSH, which
+/// most leave at their defaults.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     General,
     Ssl,
+    Ssh,
+}
+
+impl Section {
+    const ALL: [Section; 3] = [Section::General, Section::Ssl, Section::Ssh];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::General => "一般",
+            Section::Ssl => "SSL",
+            Section::Ssh => "SSH",
+        }
+    }
 }
 
 enum TestStatus {
@@ -56,20 +70,26 @@ struct FieldErrors {
     file: Option<&'static str>,
     client_cert: Option<&'static str>,
     client_key: Option<&'static str>,
+    ssh_host: Option<&'static str>,
 }
 
 impl FieldErrors {
-    fn on_ssl(&self) -> bool {
-        self.client_cert.is_some() || self.client_key.is_some()
+    /// The first tab with an error, in tab order.
+    fn section(&self) -> Option<Section> {
+        if self.name.is_some() || self.host.is_some() || self.port.is_some() || self.file.is_some()
+        {
+            Some(Section::General)
+        } else if self.client_cert.is_some() || self.client_key.is_some() {
+            Some(Section::Ssl)
+        } else if self.ssh_host.is_some() {
+            Some(Section::Ssh)
+        } else {
+            None
+        }
     }
 
     fn is_empty(&self) -> bool {
-        self.name.is_none()
-            && self.host.is_none()
-            && self.port.is_none()
-            && self.file.is_none()
-            && self.client_cert.is_none()
-            && self.client_key.is_none()
+        self.section().is_none()
     }
 }
 
@@ -100,6 +120,10 @@ pub struct ConnectionForm {
     ca_cert: Entity<InputState>,
     client_cert: Entity<InputState>,
     client_key: Entity<InputState>,
+    ssh_enabled: bool,
+    /// The `~/.ssh/config` alias, typed or picked from the list under it.
+    ssh_host: Entity<InputState>,
+    ssh_aliases: Entity<ListState<AliasList>>,
     read_only: bool,
     errors: FieldErrors,
     /// The tab shown; servers only, as SQLite has no SSL.
@@ -241,6 +265,122 @@ fn ssl_choices(kind: DbKind) -> Vec<SslChoice> {
     kind.ssl_modes().iter().copied().map(SslChoice).collect()
 }
 
+/// The `~/.ssh/config` aliases under the SSH host field, narrowed to what
+/// is typed: those starting with it first, then those containing it, case
+/// ignored. Picking one writes it into the field.
+pub(crate) struct AliasList {
+    input: Entity<InputState>,
+    all: Vec<SharedString>,
+    matches: Vec<SharedString>,
+    selected: Option<usize>,
+    /// Whether the list is up under the field, as far as it can tell: from a
+    /// search with rows until a row is picked or Escape closes it.
+    open: bool,
+    /// Set when a click opens the list on an alias already in the field:
+    /// the next search lists every alias, to pick another.
+    browse: bool,
+}
+
+impl AliasList {
+    fn new(input: &Entity<InputState>) -> Self {
+        Self {
+            input: input.clone(),
+            all: Vec::new(),
+            matches: Vec::new(),
+            selected: None,
+            open: false,
+            browse: false,
+        }
+    }
+}
+
+/// `aliases` that contain `query`, case ignored, those starting with it first.
+fn matching_aliases(aliases: &[SharedString], query: &str) -> Vec<SharedString> {
+    let query = query.trim().to_lowercase();
+    let (mut starts, mut contains) = (Vec::new(), Vec::new());
+    for alias in aliases {
+        let lower = alias.to_lowercase();
+        if lower.starts_with(&query) {
+            starts.push(alias.clone());
+        } else if lower.contains(&query) {
+            contains.push(alias.clone());
+        }
+    }
+    starts.extend(contains);
+    starts
+}
+
+impl ListDelegate for AliasList {
+    type Item = ListItem;
+
+    fn perform_search(
+        &mut self,
+        query: &str,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        let complete = self.all.iter().any(|alias| alias.as_ref() == query.trim());
+        self.matches = if std::mem::take(&mut self.browse) && complete {
+            self.all.clone()
+        } else {
+            // An alias typed out in full needs no list.
+            matching_aliases(&self.all, query)
+                .into_iter()
+                .filter(|alias| alias.as_ref() != query.trim())
+                .collect()
+        };
+        self.selected = None;
+        self.open = !self.matches.is_empty();
+        cx.notify();
+        Task::ready(())
+    }
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.matches.len()
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let alias = self.matches.get(ix.row)?;
+        Some(
+            ListItem::new(SharedString::from(format!("ssh-alias-{alias}")))
+                .selected(self.selected == Some(ix.row))
+                .child(alias.clone()),
+        )
+    }
+
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        self.matches.get(ix.row).cloned()
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: Option<IndexPath>,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = ix.map(|ix| ix.row);
+        cx.notify();
+    }
+
+    fn cancel(&mut self, _: &mut Window, _: &mut Context<ListState<Self>>) {
+        self.open = false;
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        let Some(alias) = self.selected.and_then(|row| self.matches.get(row)).cloned() else {
+            return;
+        };
+        self.open = false;
+        self.input
+            .update(cx, |input, cx| input.set_value(alias, window, cx));
+    }
+}
+
 /// A path typed or picked, or `None` when the field is empty.
 fn non_empty_path(value: SharedString) -> Option<PathBuf> {
     non_empty(value).map(PathBuf::from)
@@ -340,6 +480,42 @@ impl ConnectionForm {
         let ca_cert = input(&path(&files.ca_cert), "留空使用內建的公開 CA", window, cx);
         let client_cert = input(&path(&files.client_cert), "選填", window, cx);
         let client_key = input(&path(&files.client_key), "選填", window, cx);
+        let ssh_host = input(
+            base.ssh_host.as_deref().unwrap_or(""),
+            "例如 bastion",
+            window,
+            cx,
+        );
+        let ssh_aliases = cx.new(|cx| ListState::new(AliasList::new(&ssh_host), window, cx));
+        // Tabbing into the field shows the aliases as a click does; leaving
+        // it closes the list without telling the list.
+        let alias_focus =
+            cx.subscribe_in(
+                &ssh_host,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::Focus => this.show_aliases(window, cx),
+                    InputEvent::Blur => this
+                        .ssh_aliases
+                        .update(cx, |list, _| list.delegate_mut().open = false),
+                    // Typing filters again, even if a click asked for every alias.
+                    InputEvent::Change => this
+                        .ssh_aliases
+                        .update(cx, |list, _| list.delegate_mut().browse = false),
+                    _ => {}
+                },
+            );
+        // Off the UI thread: the config may include other files.
+        let read = cx.background_spawn(async { dataforge_driver::host_aliases() });
+        let list = ssh_aliases.clone();
+        cx.spawn(async move |_, cx| {
+            let aliases = read.await;
+            list.update(cx, |list, cx| {
+                list.delegate_mut().all = aliases.into_iter().map(SharedString::from).collect();
+                cx.notify();
+            });
+        })
+        .detach();
 
         let (host, port, file) = if base.kind.is_file() {
             let server = ConnectionConfig::new(DbKind::MySql);
@@ -371,6 +547,9 @@ impl ConnectionForm {
             ca_cert,
             client_cert,
             client_key,
+            ssh_enabled: base.ssh_host.is_some(),
+            ssh_host,
+            ssh_aliases,
             read_only: base.read_only,
             connections,
             base,
@@ -381,7 +560,7 @@ impl ConnectionForm {
             test: TestStatus::Idle,
             saving: false,
             save_error: None,
-            _subscriptions: vec![ssl_changed],
+            _subscriptions: vec![ssl_changed, alias_focus],
         }
     }
 
@@ -529,6 +708,15 @@ impl ConnectionForm {
             errors.port = Some("請輸入 1–65535");
         }
         let ssl_files = self.ssl_files(&mut errors, cx);
+        let ssh_host = if self.ssh_enabled {
+            let alias = non_empty(self.ssh_host.read(cx).value());
+            if alias.is_none() {
+                errors.ssh_host = Some("請輸入或選擇 SSH 主機別名");
+            }
+            alias
+        } else {
+            None
+        };
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -548,6 +736,7 @@ impl ConnectionForm {
             database: non_empty(self.database.read(cx).value()),
             ssl_mode: self.ssl_mode(cx),
             ssl_files,
+            ssh_host,
             color,
             read_only: self.read_only,
             ..self.base.clone()
@@ -586,6 +775,7 @@ impl ConnectionForm {
             database: None,
             ssl_mode: SslMode::default(),
             ssl_files: SslFiles::default(),
+            ssh_host: None,
             color,
             read_only: self.read_only,
             ..self.base.clone()
@@ -630,16 +820,7 @@ impl ConnectionForm {
             }
             Err(errors) => {
                 // Show the tab with the first error.
-                let general = FieldErrors {
-                    client_cert: None,
-                    client_key: None,
-                    ..errors
-                };
-                self.section = if general.is_empty() && errors.on_ssl() {
-                    Section::Ssl
-                } else {
-                    Section::General
-                };
+                self.section = errors.section().unwrap_or(self.section);
                 self.errors = errors;
                 cx.notify();
                 None
@@ -922,6 +1103,67 @@ impl ConnectionForm {
             )
     }
 
+    fn render_ssh(&self, cx: &mut Context<Self>) -> Form {
+        let enabled = self.ssh_enabled;
+        Form::new()
+            .child(
+                Field::new()
+                    .label_indent(false)
+                    .description(
+                        "用系統的 ssh 與 ~/.ssh/config 連線，就像在終端機執行 ssh 別名。\
+                         啟用後，「一般」分頁的主機與連接埠要填 SSH 主機看到的資料庫位址。",
+                    )
+                    .child(
+                        Switch::new("ssh-enabled")
+                            .label("透過 SSH tunnel 連線")
+                            .checked(enabled)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.ssh_enabled = *checked;
+                                this.errors.ssh_host = None;
+                                this.test = TestStatus::Idle;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(enabled, |form| {
+                form.child(
+                    Field::new()
+                        .label("SSH 主機別名")
+                        .description(
+                            "需能不輸入密碼直接連上：用金鑰登入，私鑰密碼在 ssh-agent 或鑰匙圈裡，\
+                             且主機已在 known_hosts。",
+                        )
+                        .when_some(self.errors.ssh_host, |field, err| field.error(err))
+                        .child(self.alias_input(cx)),
+                )
+            })
+    }
+
+    /// The alias field; clicking it lists the `~/.ssh/config` aliases, and
+    /// typing narrows them.
+    fn alias_input(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.show_aliases(window, cx)),
+            )
+            .child(
+                Input::new(&self.ssh_host)
+                    .id("connection-ssh-host")
+                    .list(&self.ssh_aliases),
+            )
+    }
+
+    /// Open the alias list for what the field holds, as Down does.
+    fn show_aliases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.ssh_host.focus_handle(cx).is_focused(window);
+        if focused && !self.ssh_aliases.read(cx).delegate().open {
+            self.ssh_aliases
+                .update(cx, |list, _| list.delegate_mut().browse = true);
+            window.dispatch_action(Box::new(MoveDown), cx);
+        }
+    }
+
     fn render_ssl(&self, cx: &mut Context<Self>) -> Form {
         let mode = self.ssl_mode(cx);
         Form::new()
@@ -976,18 +1218,10 @@ impl Render for ConnectionForm {
             .when(server, |this| {
                 this.child(
                     TabBar::new("connection-sections")
-                        .selected_index(match section {
-                            Section::General => 0,
-                            Section::Ssl => 1,
-                        })
-                        .child(Tab::new().label("一般"))
-                        .child(Tab::new().label("SSL"))
+                        .selected_index(section as usize)
+                        .children(Section::ALL.map(|section| Tab::new().label(section.label())))
                         .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            this.section = if *ix == 0 {
-                                Section::General
-                            } else {
-                                Section::Ssl
-                            };
+                            this.section = Section::ALL[*ix];
                             cx.notify();
                         })),
                 )
@@ -996,10 +1230,13 @@ impl Render for ConnectionForm {
                 Section::General => div().child(general),
                 // The general tab stays in the layout, unseen, so the dialog
                 // keeps its size from tab to tab.
-                Section::Ssl => div()
+                other => div()
                     .relative()
                     .child(div().invisible().child(general))
-                    .child(div().absolute().inset_0().child(self.render_ssl(cx))),
+                    .child(div().absolute().inset_0().child(match other {
+                        Section::Ssl => self.render_ssl(cx),
+                        _ => self.render_ssh(cx),
+                    })),
             })
             .children(self.render_test_status(cx))
             .when_some(self.save_error.clone(), |this, err| {
@@ -1106,4 +1343,24 @@ fn open_form(
                     ),
             )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::SharedString;
+
+    use super::matching_aliases;
+
+    #[test]
+    fn aliases_starting_with_the_text_come_first_case_ignored() {
+        let aliases: Vec<SharedString> = ["prod-db", "staging-db", "bastion", "DB-backup"]
+            .map(SharedString::from)
+            .to_vec();
+        assert_eq!(
+            matching_aliases(&aliases, " db"),
+            ["DB-backup", "prod-db", "staging-db"]
+        );
+        assert_eq!(matching_aliases(&aliases, "").len(), 4);
+        assert!(matching_aliases(&aliases, "nope").is_empty());
+    }
 }

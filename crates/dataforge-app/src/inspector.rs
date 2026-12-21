@@ -143,7 +143,9 @@ impl Inspector {
                     })
                     .item("資料夾", optional(folder), 1)
                     .when(!config.kind.is_file(), |list| {
-                        list.item("SSL", ssl, 1).item("密碼", password, 1)
+                        list.item("SSL", ssl, 1)
+                            .item("SSH", optional(config.tunnel().map(str::to_owned)), 1)
+                            .item("密碼", password, 1)
                     })
                     .item("唯讀", if config.read_only { "是" } else { "否" }, 1)
                     .item(
