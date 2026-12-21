@@ -27,7 +27,8 @@ gpui_kit::assets::icon_assets!(
         ChevronFirst,
         ChevronLast,
         Funnel,
-        Columns3
+        Columns3,
+        ListTree
     ]
 );
 

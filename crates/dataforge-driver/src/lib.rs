@@ -10,6 +10,7 @@
 
 mod model;
 mod mysql;
+pub mod plan;
 mod postgres;
 mod query;
 pub mod sql;
@@ -20,6 +21,7 @@ pub use model::{
     Cell, ColumnInfo, FetchOptions, ForeignKeyInfo, IndexInfo, ResultColumn, ResultSet, SortOrder,
     TableRef, TableStructure, order_by, quote, select_sql,
 };
+pub use plan::{ExplainMode, Plan, PlanNode, PlanWarning};
 pub use query::{Outcome, QueryEvent};
 
 use std::{future::Future, sync::Arc, time::Duration};
@@ -339,7 +341,15 @@ impl Session {
             }
             Backend::Sqlite(session) => QueryBackend::Sqlite(session.open_query(read_only).await?),
         };
-        Ok(QueryConnection { backend })
+        Ok(QueryConnection {
+            backend,
+            dialect: self.plan_dialect(),
+        })
+    }
+
+    /// How this server shows query plans.
+    pub fn plan_dialect(&self) -> plan::Dialect {
+        plan::Dialect::of(self.kind, &self.server_version)
     }
 
     /// Close the connections now instead of when the last clone drops.
@@ -365,6 +375,7 @@ enum QueryBackend {
 /// the connection, rolling back any transaction left open.
 pub struct QueryConnection {
     backend: QueryBackend,
+    dialect: plan::Dialect,
 }
 
 impl QueryConnection {
@@ -381,6 +392,67 @@ impl QueryConnection {
             QueryBackend::MySql(conn) => conn.run(sql, limit, events).await,
             QueryBackend::Sqlite(conn) => conn.run(sql, limit, events).await,
         }
+    }
+
+    /// The plan of the single statement `sql`, on this connection so the
+    /// tab's session settings apply. [`ExplainMode::Analyze`] runs the
+    /// statement; the caller decides whether that is safe. Fails on servers
+    /// [`plan::supports`] says cannot give one.
+    pub async fn explain(&self, sql: &str, mode: ExplainMode) -> Result<Plan, DriverError> {
+        /// More plan rows than any real statement has.
+        const PLAN_ROWS: usize = 100_000;
+        let fail = |message: String| match self.backend {
+            QueryBackend::Postgres(_) => DriverError::Postgres(message),
+            QueryBackend::MySql(_) => DriverError::MySql(message),
+            QueryBackend::Sqlite(_) => DriverError::Sqlite(message),
+        };
+        let Some(statement) = self.dialect.explain_sql(mode, sql) else {
+            return Err(fail("這個資料庫不支援這種查詢計畫".into()));
+        };
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        self.run(&statement, PLAN_ROWS, &events).await?;
+        drop(events);
+        let mut rows = Vec::new();
+        while let Some(event) = received.recv().await {
+            if let QueryEvent::Rows(batch) = event {
+                rows.extend(batch);
+            }
+        }
+        let text = |cell: Option<&Cell>| match cell {
+            Some(Cell::Text(text)) => Some(text.clone()),
+            Some(Cell::Bytes(bytes)) => Some(String::from_utf8_lossy(bytes).into()),
+            _ => None,
+        };
+        let analyzed = mode == ExplainMode::Analyze;
+        let parsed = match self.dialect {
+            plan::Dialect::Sqlite => {
+                let steps = rows
+                    .iter()
+                    .filter_map(|row| {
+                        Some(plan::SqliteStep {
+                            id: text(row.first())?.parse().ok()?,
+                            parent: text(row.get(1))?.parse().ok()?,
+                            detail: text(row.get(3))?.to_string(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(plan::parse_sqlite(&steps));
+            }
+            dialect => {
+                // One row with the whole plan; some clients split it.
+                let raw: String = rows
+                    .iter()
+                    .filter_map(|row| text(row.first()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                match dialect {
+                    plan::Dialect::Postgres => plan::parse_postgres(&raw, analyzed),
+                    plan::Dialect::MySqlTree { .. } => plan::parse_mysql_tree(&raw, analyzed),
+                    _ => plan::parse_mysql_json(&raw, analyzed),
+                }
+            }
+        };
+        parsed.map_err(|err| fail(format!("無法解讀查詢計畫：{err}")))
     }
 
     /// A handle that stops the statement this connection is running.

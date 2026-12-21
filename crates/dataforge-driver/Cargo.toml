@@ -16,6 +16,8 @@ mysql_async.workspace = true
 rusqlite = { workspace = true, features = ["column_decltype", "column_metadata"] }
 thiserror.workspace = true
 futures-util.workspace = true
+# Postgres prints query plans as JSON.
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

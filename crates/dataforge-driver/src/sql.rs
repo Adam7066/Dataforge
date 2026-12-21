@@ -600,6 +600,51 @@ pub fn is_read_only(sql: &str, kind: DbKind) -> bool {
     !(first == "SET" && words.iter().any(|w| w.contains("READ_ONLY")))
 }
 
+/// What a query plan of the single statement `sql` should be of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanTarget<'a> {
+    /// `sql` itself: it is no `EXPLAIN`.
+    Statement,
+    /// `sql` already asks for a plan (`EXPLAIN …`, `DESCRIBE SELECT …`,
+    /// MariaDB's `ANALYZE …`) of this statement, its options left out.
+    Explains(&'a str),
+    /// `sql` asks for a plan of no statement of its own, as `EXPLAIN FOR
+    /// CONNECTION 5` does, or describes a table (`DESC users`).
+    Nothing,
+}
+
+/// What the plan of the single statement `sql` should be of: typed
+/// `EXPLAIN` words around a statement are the user asking for the same
+/// thing, so they are set aside for the plan's own.
+pub fn plan_target(sql: &str, kind: DbKind) -> PlanTarget<'_> {
+    let tokens = lex_statement(sql, kind);
+    let mut depth = 0usize;
+    // Words outside parentheses: options such as `(ANALYZE, FORMAT JSON)`
+    // are inside them.
+    let mut top = Vec::new();
+    for token in &tokens {
+        match token.kind {
+            Kind::Open => depth += 1,
+            Kind::Close => depth = depth.saturating_sub(1),
+            Kind::Word if depth == 0 => top.push(token),
+            _ => {}
+        }
+    }
+    let Some(first) = top.first() else {
+        return PlanTarget::Statement;
+    };
+    if !word_is(sql, first, &["EXPLAIN", "DESCRIBE", "DESC", "ANALYZE"]) {
+        return PlanTarget::Statement;
+    }
+    match top[1..]
+        .iter()
+        .find(|token| word_is(sql, token, EXPLAINABLE))
+    {
+        Some(inner) => PlanTarget::Explains(sql[inner.range.start..].trim_end()),
+        None => PlanTarget::Nothing,
+    }
+}
+
 /// Words that never name a table, column, or alias, and so need quoting
 /// when they are used as one.
 pub const RESERVED: &[&str] = &[
@@ -1270,6 +1315,42 @@ mod tests {
         // Statistics, not a plan.
         assert_eq!(risk("ANALYZE t", pg), None);
         assert_eq!(risk("ANALYZE TABLE t", maria), None);
+    }
+
+    #[test]
+    fn typed_explains_give_their_statement() {
+        let pg = DbKind::Postgres;
+        let my = DbKind::MySql;
+        let target = |sql, kind| plan_target(sql, kind);
+        assert_eq!(target("SELECT 1", pg), PlanTarget::Statement);
+        assert_eq!(target("-- note\nSELECT 1", pg), PlanTarget::Statement);
+        assert_eq!(target("ANALYZE users", pg), PlanTarget::Nothing);
+        for (sql, kind) in [
+            ("EXPLAIN SELECT * FROM t", pg),
+            ("explain analyze verbose SELECT * FROM t", pg),
+            (
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM t",
+                pg,
+            ),
+            ("/* why */ EXPLAIN\n  SELECT * FROM t", pg),
+            ("EXPLAIN FORMAT=JSON SELECT * FROM t", my),
+            ("EXPLAIN ANALYZE FORMAT = TREE SELECT * FROM t", my),
+            ("DESCRIBE SELECT * FROM t", my),
+            ("ANALYZE FORMAT=JSON SELECT * FROM t", DbKind::MariaDb),
+            ("EXPLAIN QUERY PLAN SELECT * FROM t", DbKind::Sqlite),
+        ] {
+            assert_eq!(
+                target(sql, kind),
+                PlanTarget::Explains("SELECT * FROM t"),
+                "{sql}"
+            );
+        }
+        assert_eq!(
+            target("EXPLAIN WITH x AS (SELECT 1) DELETE FROM t  ", pg),
+            PlanTarget::Explains("WITH x AS (SELECT 1) DELETE FROM t")
+        );
+        assert_eq!(target("EXPLAIN FOR CONNECTION 5", my), PlanTarget::Nothing);
+        assert_eq!(target("DESC users", my), PlanTarget::Nothing);
     }
 
     #[test]

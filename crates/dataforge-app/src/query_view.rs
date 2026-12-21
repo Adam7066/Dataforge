@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use dataforge_core::{ConnectionConfig, ConnectionId, DbKind, QueryId, SavedQuery};
 use dataforge_driver::{
-    Canceller, DriverError, Outcome, QueryConnection, QueryEvent, ResultColumn, Session, TableRef,
-    sql::{self, Risk},
+    Canceller, DriverError, ExplainMode, Outcome, QueryConnection, QueryEvent, ResultColumn,
+    Session, TableRef, plan,
+    sql::{self, PlanTarget, Risk},
 };
 use dataforge_store::{HistoryEntry, HistoryStatus};
 use gpui_kit::assets::IconName;
@@ -37,11 +38,22 @@ use crate::catalog::{Catalog, Children, Load, NodeKey};
 use crate::completion;
 use crate::connections::Connections;
 use crate::history::History;
+use crate::plan_view::PlanView;
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
 use crate::runtime;
 use crate::saved_queries::{self, SavedQueries};
 
-actions!(query, [RunStatement, RunAll, CancelQuery, SaveQuery]);
+actions!(
+    query,
+    [
+        RunStatement,
+        RunAll,
+        CancelQuery,
+        SaveQuery,
+        ExplainStatement,
+        AnalyzeStatement
+    ]
+);
 
 const CONTEXT: &str = "QueryView";
 
@@ -54,6 +66,8 @@ pub fn init(cx: &mut App) {
             KeyBinding::new(shortcut!("shift-enter"), RunAll, Some(context)),
             KeyBinding::new(shortcut!("."), CancelQuery, Some(context)),
             KeyBinding::new(shortcut!("s"), SaveQuery, Some(context)),
+            KeyBinding::new(shortcut!("e"), ExplainStatement, Some(context)),
+            KeyBinding::new(shortcut!("shift-e"), AnalyzeStatement, Some(context)),
         ]);
     }
 }
@@ -125,6 +139,9 @@ struct StatementResult {
     /// The table the rows come from, when they all come from one.
     source: Option<TableRef>,
     grid: Option<Grid>,
+    /// Set when the statement's plan was asked for instead of its rows.
+    explain: Option<ExplainMode>,
+    plan: Option<Entity<PlanView>>,
     started: Option<Instant>,
     elapsed: Option<Duration>,
     _details: Option<Subscription>,
@@ -138,6 +155,8 @@ impl StatementResult {
             columns: None,
             source: None,
             grid: None,
+            explain: None,
+            plan: None,
             started: None,
             elapsed: None,
             _details: None,
@@ -552,7 +571,7 @@ impl QueryView {
             .filter_map(|statement| sql::risk(statement, config.kind).map(|r| (r, statement)))
             .collect();
         if risky.is_empty() {
-            self.start(statements, session, config, window, cx);
+            self.start(statements, None, session, config, window, cx);
             return;
         }
         let lines: Vec<String> = risky
@@ -583,7 +602,7 @@ impl QueryView {
                 .on_ok(move |_, window, cx| {
                     if let Some((statements, session, config)) = pending.borrow_mut().take() {
                         view.update(cx, |view, cx| {
-                            view.start(statements, session, config, window, cx)
+                            view.start(statements, None, session, config, window, cx)
                         })
                         .ok();
                     }
@@ -592,9 +611,99 @@ impl QueryView {
         });
     }
 
+    fn explain_statement(
+        &mut self,
+        _: &ExplainStatement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.explain(ExplainMode::Estimate, window, cx);
+    }
+
+    fn analyze_statement(
+        &mut self,
+        _: &AnalyzeStatement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.explain(ExplainMode::Analyze, window, cx);
+    }
+
+    /// Show the plan of the statement at the cursor, or the one selected.
+    fn explain(&mut self, mode: ExplainMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(config) = self.config(cx) else {
+            self.notify_error("無法查看查詢計畫", "請先選擇連線", window, cx);
+            return;
+        };
+        let Some(session) = self.catalog.read(cx).session(config.id).cloned() else {
+            cx.emit(QueryViewEvent::Connect(config.id));
+            window.push_notification(
+                Notification::info(format!("正在連線到「{}」，連上後再試一次", config.name)),
+                cx,
+            );
+            return;
+        };
+        // What a server can show depends on its version, known once connected.
+        if let Some(reason) = explain_unavailable(session.plan_dialect(), mode) {
+            self.notify_error("無法查看查詢計畫", reason, window, cx);
+            return;
+        }
+        let statements = self.statements(Scope::Current, config.kind, cx);
+        let statement = match statements.as_slice() {
+            [] => return,
+            [statement] => statement.clone(),
+            _ => {
+                self.notify_error(
+                    "無法查看查詢計畫",
+                    "一次只能查看一條語句的查詢計畫，請只選取一條語句。",
+                    window,
+                    cx,
+                );
+                return;
+            }
+        };
+        // A typed `EXPLAIN …` asks for the same thing: plan what it explains,
+        // the way the command chosen says.
+        let statement = match sql::plan_target(&statement, config.kind) {
+            PlanTarget::Statement => statement,
+            PlanTarget::Explains(inner) => inner.to_owned(),
+            PlanTarget::Nothing => {
+                self.notify_error(
+                    "無法查看查詢計畫",
+                    format!(
+                        "這條語句沒有可以查看計畫的查詢：\n{}",
+                        one_line(&statement, 120)
+                    ),
+                    window,
+                    cx,
+                );
+                return;
+            }
+        };
+        // Measuring a plan runs the statement; only one that reads may run
+        // that way without its own confirmation.
+        if mode == ExplainMode::Analyze && !sql::is_read_only(&statement, config.kind) {
+            self.notify_error(
+                "無法執行並分析",
+                format!(
+                    "執行並分析會真的執行語句，只能用於查詢資料的語句（例如 SELECT）：\n{}",
+                    one_line(&statement, 120)
+                ),
+                window,
+                cx,
+            );
+            return;
+        }
+        self.start(vec![statement], Some(mode), session, config, window, cx);
+    }
+
     fn start(
         &mut self,
         statements: Vec<String>,
+        explain: Option<ExplainMode>,
         session: Session,
         config: ConnectionConfig,
         window: &mut Window,
@@ -606,7 +715,10 @@ impl QueryView {
         self.results = statements
             .iter()
             .cloned()
-            .map(StatementResult::new)
+            .map(|sql| StatementResult {
+                explain,
+                ..StatementResult::new(sql)
+            })
             .collect();
         self.active_result = 0;
         let target = Target {
@@ -692,23 +804,52 @@ impl QueryView {
                 }
 
                 let started = Instant::now();
-                let (events, mut received) = mpsc::unbounded_channel();
-                let job = runtime::spawn({
-                    let conn = conn.clone();
-                    let statement = statement.clone();
-                    async move { conn.run(&statement, row_limit, &events).await }
-                });
-                while let Some(event) = received.recv().await {
-                    let applied = this.update_in(cx, |this, window, cx| {
-                        this.apply_event(ix, event, window, cx);
-                    });
-                    if applied.is_err() {
-                        return;
+                let result = match explain {
+                    Some(mode) => {
+                        let job = runtime::spawn({
+                            let conn = conn.clone();
+                            let statement = statement.clone();
+                            async move { conn.explain(&statement, mode).await }
+                        });
+                        match job.await {
+                            Ok(Ok(plan)) => {
+                                let shown = this.update_in(cx, |this, window, cx| {
+                                    this.results[ix].plan =
+                                        Some(cx.new(|cx| PlanView::new(plan, window, cx)));
+                                });
+                                if shown.is_err() {
+                                    return;
+                                }
+                                Ok(Outcome {
+                                    rows: 0,
+                                    affected: None,
+                                    truncated: false,
+                                })
+                            }
+                            Ok(Err(err)) => Err(err),
+                            Err(err) => Err(DriverError::Postgres(format!("查詢工作中斷：{err}"))),
+                        }
                     }
-                }
-                let result = match job.await {
-                    Ok(result) => result,
-                    Err(err) => Err(DriverError::Postgres(format!("查詢工作中斷：{err}"))),
+                    None => {
+                        let (events, mut received) = mpsc::unbounded_channel();
+                        let job = runtime::spawn({
+                            let conn = conn.clone();
+                            let statement = statement.clone();
+                            async move { conn.run(&statement, row_limit, &events).await }
+                        });
+                        while let Some(event) = received.recv().await {
+                            let applied = this.update_in(cx, |this, window, cx| {
+                                this.apply_event(ix, event, window, cx);
+                            });
+                            if applied.is_err() {
+                                return;
+                            }
+                        }
+                        match job.await {
+                            Ok(result) => result,
+                            Err(err) => Err(DriverError::Postgres(format!("查詢工作中斷：{err}"))),
+                        }
+                    }
                 };
                 let elapsed = started.elapsed();
                 let stop = this
@@ -738,21 +879,24 @@ impl QueryView {
                             });
                         }
                         let stop = cancelled || result.is_problem();
-                        this.history.update(cx, |history, cx| {
-                            history.record(
-                                HistoryEntry {
-                                    id: 0,
-                                    connection: Some(target.connection),
-                                    database: target.database.as_ref().map(ToString::to_string),
-                                    sql: statement,
-                                    status,
-                                    elapsed_ms: elapsed.as_millis() as u64,
-                                    rows,
-                                    executed_at: 0,
-                                },
-                                cx,
-                            )
-                        });
+                        // A plan is a look at a statement, not a run of it.
+                        if explain.is_none() {
+                            this.history.update(cx, |history, cx| {
+                                history.record(
+                                    HistoryEntry {
+                                        id: 0,
+                                        connection: Some(target.connection),
+                                        database: target.database.as_ref().map(ToString::to_string),
+                                        sql: statement,
+                                        status,
+                                        elapsed_ms: elapsed.as_millis() as u64,
+                                        rows,
+                                        executed_at: 0,
+                                    },
+                                    cx,
+                                )
+                            });
+                        }
                         if stop {
                             this.finish_with(ix + 1, StatementState::Skipped);
                         }
@@ -981,6 +1125,7 @@ impl QueryView {
                     .disabled(running || self.connection.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.run(Scope::All, window, cx))),
             )
+            .child(self.render_explain(running, cx))
             .child(
                 Button::new("query-cancel")
                     .ghost()
@@ -1007,6 +1152,44 @@ impl QueryView {
                             }
                         })),
                 )
+            })
+    }
+
+    /// The plan commands: a look at the planner's estimate, or a measured
+    /// run. Both act on the statement at the cursor, as 執行 does.
+    fn render_explain(&self, running: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before connecting, a server's version is unknown; SQLite's never
+        // matters. Unknown means available, and running re-checks.
+        let dialect = self.connection.and_then(|id| {
+            let catalog = self.catalog.read(cx);
+            match catalog.session(id) {
+                Some(session) => Some(session.plan_dialect()),
+                None => self
+                    .config(cx)
+                    .filter(|config| config.kind == DbKind::Sqlite)
+                    .map(|config| plan::Dialect::of(config.kind, "")),
+            }
+        });
+        let analyze =
+            dialect.and_then(|dialect| explain_unavailable(dialect, ExplainMode::Analyze));
+        let context = self.editor.read(cx).focus_handle(cx);
+        Button::new("query-explain")
+            .ghost()
+            .small()
+            .icon(IconName::ListTree)
+            .label("查詢計畫")
+            .dropdown_caret(true)
+            .disabled(running || self.connection.is_none())
+            .dropdown_menu(move |menu, _, _| {
+                let menu = menu
+                    .action_context(context.clone())
+                    .menu("查看預估計畫", Box::new(ExplainStatement));
+                match analyze {
+                    None => menu.menu("執行並分析", Box::new(AnalyzeStatement)),
+                    Some(reason) => menu
+                        .menu_with_disabled("執行並分析", Box::new(AnalyzeStatement), true)
+                        .label(reason),
+                }
             })
     }
 
@@ -1048,6 +1231,9 @@ impl QueryView {
         });
 
         let body = match (&result.state, &result.grid) {
+            (StatementState::Done(_), _) if let Some(plan) = &result.plan => {
+                plan.clone().into_any_element()
+            }
             (StatementState::Failed(err), _) => v_flex()
                 .id("query-error")
                 .size_full()
@@ -1093,7 +1279,11 @@ impl QueryView {
                 .text_sm()
                 .text_color(muted)
                 .child(Spinner::new().small())
-                .child("執行中…")
+                .child(match result.explain {
+                    Some(ExplainMode::Analyze) => "正在執行並分析…",
+                    Some(ExplainMode::Estimate) => "正在取得預估計畫…",
+                    None => "執行中…",
+                })
                 .into_any_element(),
             (StatementState::Cancelled, None) => centered("已取消".into(), muted),
             (StatementState::Skipped, None) => {
@@ -1155,6 +1345,20 @@ impl QueryView {
     }
 }
 
+/// Why a server of `dialect` cannot show a plan in `mode`, if it cannot.
+fn explain_unavailable(dialect: plan::Dialect, mode: ExplainMode) -> Option<&'static str> {
+    if dialect.supports(mode) {
+        return None;
+    }
+    Some(match dialect {
+        plan::Dialect::Sqlite => "SQLite 只能查看預估計畫，無法執行並分析",
+        plan::Dialect::MySqlJson | plan::Dialect::MySqlTree { .. } => {
+            "MySQL 8.0.18 以上才能執行並分析"
+        }
+        plan::Dialect::Postgres | plan::Dialect::MariaDb => "這個資料庫不支援這種查詢計畫",
+    })
+}
+
 fn centered(text: SharedString, color: Hsla) -> AnyElement {
     h_flex()
         .size_full()
@@ -1191,6 +1395,8 @@ impl Render for QueryView {
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::explain_statement))
+            .on_action(cx.listener(Self::analyze_statement))
             .size_full()
             .child(self.render_toolbar(cx))
             .child(

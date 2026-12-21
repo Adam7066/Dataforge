@@ -26,6 +26,7 @@ mod inspector;
 mod navigator;
 mod palette;
 mod password_prompt;
+mod plan_view;
 pub mod query_view;
 mod result_grid;
 pub mod runtime;
