@@ -515,8 +515,53 @@ fn statement_risk(sql: &str, tokens: &[Token]) -> Option<Risk> {
         "DROP" => Some(Risk::Drop),
         "ALTER" if top.iter().any(|w| w == "DROP") => Some(Risk::Drop),
         "TRUNCATE" => Some(Risk::Truncate),
+        // A plan that is measured runs the statement it explains, so that
+        // statement's risk is the plan's.
+        "EXPLAIN" | "ANALYZE" if executes_explained(&all_words(sql, tokens)) => {
+            let inner = top
+                .iter()
+                .skip(1)
+                .position(|w| EXPLAINABLE.contains(&w.as_str()))?
+                + 1;
+            let words = &top[inner..];
+            match verb(words)? {
+                "UPDATE" | "DELETE" if !words.iter().any(|w| w == "WHERE") => Some(Risk::NoWhere),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+/// Verbs `EXPLAIN` and MariaDB's `ANALYZE` take a statement of.
+const EXPLAINABLE: &[&str] = &[
+    "SELECT", "WITH", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE", "VALUES", "TABLE",
+];
+
+/// Whether the `EXPLAIN` or `ANALYZE` statement of `words` runs the
+/// statement it explains: `EXPLAIN ANALYZE …`, Postgres' `EXPLAIN (ANALYZE)
+/// …`, and MariaDB's `ANALYZE <statement>`. `ANALYZE` alone, which only
+/// gathers statistics, explains nothing and never gets here with a statement
+/// after it.
+fn executes_explained(words: &[String]) -> bool {
+    let Some(start) = words.iter().position(|w| w == "EXPLAIN" || w == "ANALYZE") else {
+        return false;
+    };
+    if words[start] == "ANALYZE" {
+        return true;
+    }
+    let options = words[start + 1..]
+        .iter()
+        .take_while(|w| !EXPLAINABLE.contains(&w.as_str()));
+    let mut options = options.peekable();
+    while let Some(word) = options.next() {
+        if word == "ANALYZE" {
+            return !options
+                .peek()
+                .is_some_and(|next| matches!(next.as_str(), "FALSE" | "OFF"));
+        }
+    }
+    false
 }
 
 /// Whether the single statement `sql` only reads. This is what a read-only
@@ -1179,6 +1224,52 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn measured_plans_carry_the_risk_of_what_they_run() {
+        let pg = DbKind::Postgres;
+        let my = DbKind::MySql;
+        let maria = DbKind::MariaDb;
+        assert_eq!(
+            risk("EXPLAIN ANALYZE DELETE FROM t", pg),
+            Some(Risk::NoWhere)
+        );
+        assert_eq!(
+            risk("explain (analyze, buffers) update t set a = 1", pg),
+            Some(Risk::NoWhere)
+        );
+        assert_eq!(
+            risk("EXPLAIN (FORMAT JSON, ANALYZE true) DELETE FROM t", pg),
+            Some(Risk::NoWhere)
+        );
+        assert_eq!(
+            risk("EXPLAIN ANALYZE WITH x AS (SELECT 1) DELETE FROM t", pg),
+            Some(Risk::NoWhere)
+        );
+        assert_eq!(
+            risk("EXPLAIN ANALYZE DELETE FROM t", my),
+            Some(Risk::NoWhere)
+        );
+        assert_eq!(risk("ANALYZE DELETE FROM t", maria), Some(Risk::NoWhere));
+        assert_eq!(
+            risk("ANALYZE FORMAT=JSON UPDATE t SET a = 1", maria),
+            Some(Risk::NoWhere)
+        );
+
+        // Not run, or run with a WHERE.
+        assert_eq!(risk("EXPLAIN DELETE FROM t", pg), None);
+        assert_eq!(risk("EXPLAIN (ANALYZE false) DELETE FROM t", pg), None);
+        assert_eq!(risk("EXPLAIN (ANALYZE off) DELETE FROM t", pg), None);
+        assert_eq!(risk("EXPLAIN ANALYZE DELETE FROM t WHERE id = 1", pg), None);
+        assert_eq!(risk("EXPLAIN ANALYZE SELECT * FROM t", pg), None);
+        assert_eq!(
+            risk("EXPLAIN QUERY PLAN DELETE FROM t", DbKind::Sqlite),
+            None
+        );
+        // Statistics, not a plan.
+        assert_eq!(risk("ANALYZE t", pg), None);
+        assert_eq!(risk("ANALYZE TABLE t", maria), None);
     }
 
     #[test]
