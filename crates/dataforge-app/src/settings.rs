@@ -558,7 +558,7 @@ impl SettingsView {
                 SettingGroup::new()
                     .item(
                         SettingItem::new(
-                            "等寬字型",
+                            "字型",
                             SettingField::render(move |_, _, _| {
                                 Select::new(&font)
                                     .w_48()
