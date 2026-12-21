@@ -733,6 +733,7 @@ impl QueryView {
             .map(|live| live.conn.clone());
         let canceller = existing.as_ref().map(|conn| conn.canceller());
         let row_limit = crate::settings::get(cx).row_limit;
+        let time_limit = crate::settings::get(cx).query_timeout();
 
         let task = cx.spawn_in(window, async move |this, cx| {
             let conn = match existing {
@@ -809,7 +810,10 @@ impl QueryView {
                         let job = runtime::spawn({
                             let conn = conn.clone();
                             let statement = statement.clone();
-                            async move { conn.explain(&statement, mode).await }
+                            async move {
+                                conn.within(time_limit, conn.explain(&statement, mode))
+                                    .await
+                            }
                         });
                         match job.await {
                             Ok(Ok(plan)) => {
@@ -835,7 +839,10 @@ impl QueryView {
                         let job = runtime::spawn({
                             let conn = conn.clone();
                             let statement = statement.clone();
-                            async move { conn.run(&statement, row_limit, &events).await }
+                            async move {
+                                let run = conn.run(&statement, row_limit, &events);
+                                conn.within(time_limit, run).await
+                            }
                         });
                         while let Some(event) = received.recv().await {
                             let applied = this.update_in(cx, |this, window, cx| {

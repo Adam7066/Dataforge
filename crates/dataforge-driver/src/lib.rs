@@ -34,8 +34,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a metadata query (lists of databases, tables, …) may take.
 pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long fetching a page of table data or counting rows may take.
-pub const DATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a statement still gets to wind down once it was told to stop at
+/// its time limit; past this it is given up on without its answer.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// A failure, carrying the most specific message the server or client gave.
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +103,20 @@ async fn within<T>(
     tokio::time::timeout(limit, query)
         .await
         .map_err(|_| DriverError::QueryTimeout(limit))?
+}
+
+/// Run `query`, failing with [`DriverError::QueryTimeout`] once it has taken
+/// `limit`; `None` lets it take as long as it needs. The query is dropped at
+/// the limit, not stopped on the server: for a statement the server must
+/// stop, use [`QueryConnection::within`].
+pub async fn time_limited<T>(
+    limit: Option<Duration>,
+    query: impl Future<Output = Result<T, DriverError>>,
+) -> Result<T, DriverError> {
+    match limit {
+        Some(limit) => within(limit, query).await,
+        None => query.await,
+    }
 }
 
 /// What a successful connection test learned about the server.
@@ -272,14 +287,11 @@ impl Session {
         table: &TableRef,
         options: &FetchOptions,
     ) -> Result<ResultSet, DriverError> {
-        within(DATA_TIMEOUT, async {
-            match &*self.backend {
-                Backend::Postgres(session) => session.fetch_table(table, options).await,
-                Backend::MySql(session) => session.fetch_table(table, options).await,
-                Backend::Sqlite(session) => session.fetch_table(table, options).await,
-            }
-        })
-        .await
+        match &*self.backend {
+            Backend::Postgres(session) => session.fetch_table(table, options).await,
+            Backend::MySql(session) => session.fetch_table(table, options).await,
+            Backend::Sqlite(session) => session.fetch_table(table, options).await,
+        }
     }
 
     /// The exact number of rows in `table` matching `filter`.
@@ -288,14 +300,11 @@ impl Session {
         table: &TableRef,
         filter: Option<&str>,
     ) -> Result<u64, DriverError> {
-        within(DATA_TIMEOUT, async {
-            match &*self.backend {
-                Backend::Postgres(session) => session.count_rows(table, filter).await,
-                Backend::MySql(session) => session.count_rows(table, filter).await,
-                Backend::Sqlite(session) => session.count_rows(table, filter).await,
-            }
-        })
-        .await
+        match &*self.backend {
+            Backend::Postgres(session) => session.count_rows(table, filter).await,
+            Backend::MySql(session) => session.count_rows(table, filter).await,
+            Backend::Sqlite(session) => session.count_rows(table, filter).await,
+        }
     }
 
     /// Columns, indexes, and foreign keys of `table`.
@@ -453,6 +462,32 @@ impl QueryConnection {
             }
         };
         parsed.map_err(|err| fail(format!("無法解讀查詢計畫：{err}")))
+    }
+
+    /// Run `work`, a statement on this connection, stopping it on the server
+    /// once it has run `limit` and then failing with
+    /// [`DriverError::QueryTimeout`]. `None` lets it run until it ends.
+    pub async fn within<T>(
+        &self,
+        limit: Option<Duration>,
+        work: impl Future<Output = Result<T, DriverError>>,
+    ) -> Result<T, DriverError> {
+        let Some(limit) = limit else {
+            return work.await;
+        };
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => return result,
+            () = tokio::time::sleep(limit) => {}
+        }
+        // A stop that does not get through is covered by the grace period.
+        let _ = self.canceller().cancel().await;
+        // Let the statement end so the connection is free for the next one;
+        // one that finished as it was stopped keeps its answer.
+        match tokio::time::timeout(STOP_GRACE, work).await {
+            Ok(Err(DriverError::Cancelled)) | Err(_) => Err(DriverError::QueryTimeout(limit)),
+            Ok(result) => result,
+        }
     }
 
     /// A handle that stops the statement this connection is running.

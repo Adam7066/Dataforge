@@ -6,6 +6,7 @@ use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
 use crate::query_view::{CancelQuery, RunAll, RunStatement, SaveQuery};
+use crate::settings::{ResetZoom, ZoomIn, ZoomOut};
 use crate::workspace::{
     self, CloseTab, NewConnection, NewFolder, NewQuery, ShowHistory, ShowPalette, ShowSettings,
     ToggleInspector, ToggleNavigator,
@@ -61,6 +62,10 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("切換左欄", ToggleNavigator),
             MenuItem::action("切換右欄", ToggleInspector),
+            MenuItem::separator(),
+            MenuItem::action("實際大小", ResetZoom),
+            MenuItem::action("放大", ZoomIn),
+            MenuItem::action("縮小", ZoomOut),
         ]),
         Menu::new("查詢").items([
             MenuItem::action("執行語句", RunStatement),

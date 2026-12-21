@@ -10,7 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dataforge_core::ConnectionId;
-use dataforge_driver::{FetchOptions, SortOrder, TableKind, TableRef, order_by, select_sql};
+use dataforge_driver::{
+    FetchOptions, SortOrder, TableKind, TableRef, order_by, select_sql, time_limited,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
@@ -50,24 +52,6 @@ pub fn init(cx: &mut App) {
 /// The page sizes offered in the footer.
 pub const PAGE_SIZES: [u64; 6] = [50, 100, 500, 1000, 5000, 10_000];
 pub const DEFAULT_PAGE_SIZE: u64 = 50;
-
-/// Rows per page for new table tabs. The workspace restores and saves it.
-#[derive(Debug, Clone, Copy)]
-pub struct PageSize(pub u64);
-
-impl Global for PageSize {}
-
-pub fn page_size(cx: &App) -> u64 {
-    cx.try_global::<PageSize>()
-        .map_or(DEFAULT_PAGE_SIZE, |size| size.0)
-}
-
-pub enum TableViewEvent {
-    /// The user picked another page size; it becomes the default.
-    PageSizeChanged(u64),
-}
-
-impl EventEmitter<TableViewEvent> for TableView {}
 
 enum PageState {
     Loading,
@@ -196,7 +180,7 @@ impl TableView {
             conditions_split: None,
             columns_split: None,
             page: 0,
-            page_size: page_size(cx),
+            page_size: crate::settings::get(cx).page_size(),
             grid,
             state: PageState::Loading,
             total: Total::Unknown,
@@ -244,7 +228,10 @@ impl TableView {
         let table = self.table.clone();
         let sort = self.sort.clone();
         let started = Instant::now();
-        let job = runtime::spawn(async move { session.fetch_table(&table, &options).await });
+        let limit = crate::settings::get(cx).table_timeout();
+        let job = runtime::spawn(async move {
+            time_limited(limit, session.fetch_table(&table, &options)).await
+        });
         self._load = cx.spawn(async move |this, cx| {
             let result = job.await;
             let elapsed = started.elapsed();
@@ -350,8 +337,6 @@ impl TableView {
         let first_row = self.page * self.page_size;
         self.page_size = size;
         self.page = first_row / size;
-        cx.set_global(PageSize(size));
-        cx.emit(TableViewEvent::PageSizeChanged(size));
         self.reload(cx);
     }
 
@@ -371,8 +356,10 @@ impl TableView {
         cx.notify();
         let table = self.table.clone();
         let filter = self.applied_filter.clone();
-        let job =
-            runtime::spawn(async move { session.count_rows(&table, filter.as_deref()).await });
+        let limit = crate::settings::get(cx).table_timeout();
+        let job = runtime::spawn(async move {
+            time_limited(limit, session.count_rows(&table, filter.as_deref())).await
+        });
         self._count = cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |this, cx| {

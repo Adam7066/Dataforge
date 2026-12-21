@@ -345,6 +345,32 @@ async fn sqlite_query_tabs_stream_write_and_cancel() {
 }
 
 #[tokio::test]
+async fn a_sqlite_statement_past_its_time_limit_is_stopped() {
+    let (_db, session) = shop("time-limit").await;
+    let conn = session.open_query(None, false).await.unwrap();
+    let limit = Duration::from_millis(200);
+    let (events, _received) = mpsc::unbounded_channel();
+    let endless = conn
+        .within(
+            Some(limit),
+            conn.run(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) \
+                 SELECT count(*) FROM n",
+                100,
+                &events,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(endless, Err(DriverError::QueryTimeout(d)) if d == limit),
+        "{endless:?}"
+    );
+    // Stopped on the server, so the connection takes the next statement.
+    let quick = run(&conn, "SELECT count(*) FROM users", 100).await;
+    assert_eq!(text(&quick.rows[0][0]), "3");
+}
+
+#[tokio::test]
 async fn a_read_only_sqlite_tab_cannot_write() {
     let (_db, session) = shop("read-only").await;
     let conn = session.open_query(None, true).await.unwrap();

@@ -37,7 +37,7 @@ use crate::{
     runtime,
     saved_queries::{self, SavedQueries},
     settings,
-    table_view::{self, DEFAULT_PAGE_SIZE, PageSize, TableView, TableViewEvent},
+    table_view::TableView,
 };
 
 actions!(
@@ -75,13 +75,10 @@ struct Layout {
     /// the appearance setting.
     #[serde(default, skip_serializing)]
     dark: bool,
-    /// Rows per page in table tabs.
-    #[serde(default = "default_page_size")]
-    page_size: u64,
-}
-
-fn default_page_size() -> u64 {
-    DEFAULT_PAGE_SIZE
+    /// The page size of earlier versions, which the last table tab set;
+    /// read once to carry it over to the page size setting.
+    #[serde(default, skip_serializing)]
+    page_size: Option<u64>,
 }
 
 impl Default for Layout {
@@ -92,7 +89,7 @@ impl Default for Layout {
             navigator_width: NAVIGATOR_WIDTH,
             inspector_width: INSPECTOR_WIDTH,
             dark: false,
-            page_size: DEFAULT_PAGE_SIZE,
+            page_size: None,
         }
     }
 }
@@ -212,13 +209,12 @@ impl Workspace {
 
         let layout: Layout = load_value(&store, LAYOUT_KEY);
         settings::load(&store, cx);
-        settings::migrate_appearance(layout.dark, cx);
-        settings::apply_appearance(window, cx);
-        cx.set_global(PageSize(layout.page_size));
+        settings::migrate(&store, layout.dark, layout.page_size, cx);
+        settings::apply_theme(Some(window), cx);
         // Follow the system's light and dark when the setting says to.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             if settings::appearance(cx) == settings::Appearance::System {
-                settings::apply_appearance(window, cx);
+                settings::apply_theme(Some(window), cx);
             }
         });
 
@@ -366,10 +362,6 @@ impl Workspace {
                 let connection = selection.connection;
                 let view =
                     cx.new(|cx| TableView::new(catalog, connection, table, kind, window, cx));
-                let events = cx.subscribe(&view, |this, _, event, cx| match event {
-                    TableViewEvent::PageSizeChanged(_) => this.schedule_save(cx),
-                });
-                self._subscriptions.push(events);
                 self.tabs.push(ContentTab::Table(view));
                 self.tabs.len() - 1
             }
@@ -640,7 +632,7 @@ impl Workspace {
             navigator_width: f32::from(self.navigator_width),
             inspector_width: f32::from(self.inspector_width),
             dark: false,
-            page_size: table_view::page_size(cx),
+            page_size: None,
         };
         let json = serde_json::to_string(&layout);
         let store = self.store.clone();

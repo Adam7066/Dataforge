@@ -8,7 +8,7 @@ use tracing_subscriber::EnvFilter;
 use std::sync::Arc;
 
 use dataforge_app::{
-    app_menu, assets, connections::Connections, runtime, workspace, workspace::Workspace,
+    app_menu, assets, connections::Connections, runtime, settings, workspace, workspace::Workspace,
 };
 use dataforge_store::{KeyringSecrets, MemorySecrets, SecretStore, Store};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
@@ -31,6 +31,7 @@ fn main() {
             gpui_kit::component::set_locale("zh-TW");
             workspace::init(cx);
             app_menu::init(cx);
+            settings::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
