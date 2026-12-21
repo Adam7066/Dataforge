@@ -25,16 +25,16 @@
 
 - **macOS**：需要 Xcode Command Line Tools（`xcode-select --install`）
 - **Windows**：需要 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，安裝時勾選「使用 C++ 的桌面開發」
-- **Linux**：需要 Vulkan 驅動程式；要記住密碼的話，需要 GNOME Keyring 或 KWallet。
+- **Linux**：只支援 Wayland（不支援 X11）；需要 Vulkan 驅動程式；要記住密碼的話，需要 GNOME Keyring 或 KWallet。
   - Debian / Ubuntu 編譯需要的套件：
     ```sh
     sudo apt install -y build-essential pkg-config libfontconfig-dev \
-      libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
+      libwayland-dev libxkbcommon-dev libvulkan1
     ```
   - Arch Linux 編譯需要的套件：
     ```sh
-    sudo pacman -S --needed base-devel fontconfig wayland libxkbcommon-x11 \
-      libx11 vulkan-icd-loader
+    sudo pacman -S --needed base-devel fontconfig wayland libxkbcommon \
+      vulkan-icd-loader
     ```
 
 ```sh

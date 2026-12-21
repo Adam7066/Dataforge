@@ -7,7 +7,7 @@
 #     share/icons/hicolor/{256x256,512x512}/apps/dataforge.png
 #     install.sh      # copies the tree into ~/.local (or PREFIX)
 #
-# Run on Linux. Runtime needs: Wayland or X11, Vulkan driver, libxkbcommon,
+# Run on Linux. Runtime needs: a Wayland session (no X11), Vulkan driver, libxkbcommon,
 # fontconfig, and a Secret Service (gnome-keyring / KWallet) for saved
 # passwords.
 set -euo pipefail

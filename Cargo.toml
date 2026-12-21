@@ -14,7 +14,14 @@ dataforge-core = { path = "crates/dataforge-core" }
 dataforge-driver = { path = "crates/dataforge-driver" }
 dataforge-store = { path = "crates/dataforge-store" }
 
-gpui-kit = { version = "1.0.0", features = ["tree-sitter-sql"] }
+# gpui-kit's defaults minus "x11": on Linux the app supports Wayland only.
+gpui-kit = { version = "1.0.0", default-features = false, features = [
+    "gpui-pre",
+    "component",
+    "assets",
+    "web-threads",
+    "tree-sitter-sql",
+] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 anyhow = "1"
 tracing = "0.1"
