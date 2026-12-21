@@ -126,3 +126,88 @@ table_view:
   order_title:
     en: Sort (ORDER BY)
     zh-TW: 排序（ORDER BY）
+  edit:
+    locked_view:
+      en: Views can't be edited.
+      zh-TW: 檢視表無法編輯
+    locked_read_only:
+      en: This connection is read-only.
+      zh-TW: 這個連線設為唯讀
+    locked_no_key:
+      en: Tables without a primary key can't be edited, since their rows can't be told apart.
+      zh-TW: 沒有主鍵的資料表無法編輯，因為無法分辨每一列
+    locked_no_structure:
+      en: Couldn't read the table's structure, which is needed to edit it.
+      zh-TW: 無法讀取資料表結構，所以無法編輯
+    read_only:
+      en: Read-Only
+      zh-TW: 唯讀
+    add_row:
+      en: Add Row
+      zh-TW: 新增一列
+    delete_row_tooltip:
+      en: Delete or Restore Selected Row (⌫)
+      zh-TW: 刪除或取消刪除選取的列（⌫）
+    changes_one:
+      en: 1 change
+      zh-TW: 1 項變更
+    changes:
+      en: "%{count} changes"
+      zh-TW: "%{count} 項變更"
+    discard:
+      en: Discard
+      zh-TW: 捨棄
+    review:
+      en: Save Changes…
+      zh-TW: 儲存變更…
+    review_tooltip:
+      en: Review the SQL, Then Save (⌘S)
+      zh-TW: 檢視 SQL 後儲存（⌘S）
+    saving:
+      en: Saving…
+      zh-TW: 儲存中…
+    discard_title_one:
+      en: Discard 1 unsaved change?
+      zh-TW: 要捨棄 1 項未儲存的變更嗎？
+    discard_title:
+      en: "Discard %{count} unsaved changes?"
+      zh-TW: "要捨棄 %{count} 項未儲存的變更嗎？"
+    discard_body:
+      en: "Your changes to %{table} haven't been saved and will be lost."
+      zh-TW: "對 %{table} 的變更尚未儲存，捨棄後就會遺失。"
+    discard_confirm:
+      en: Discard Changes
+      zh-TW: 捨棄變更
+    cancel:
+      en: Cancel
+      zh-TW: 取消
+    review_title:
+      en: "Save Changes to %{table}?"
+      zh-TW: "要儲存對 %{table} 的變更嗎？"
+    review_body_one:
+      en: This statement runs in a transaction. If it fails, nothing is saved.
+      zh-TW: 這個語句會在交易中執行，失敗時不會儲存任何變更。
+    review_body:
+      en: "These %{count} statements run in one transaction. If any of them fails, none are saved."
+      zh-TW: "這 %{count} 個語句會在同一個交易中執行，任何一個失敗就全部不儲存。"
+    copy_sql:
+      en: Copy SQL
+      zh-TW: 複製 SQL
+    save:
+      en: Save Changes
+      zh-TW: 儲存變更
+    save_failed:
+      en: Couldn't Save Changes
+      zh-TW: 無法儲存變更
+    failed_statement:
+      en: "%{error}\n\nIn: %{statement}"
+      zh-TW: "%{error}\n\n出錯的語句：%{statement}"
+    ok:
+      en: OK
+      zh-TW: 好
+    saved_one:
+      en: Saved 1 change.
+      zh-TW: 已儲存 1 項變更
+    saved:
+      en: "Saved %{count} changes."
+      zh-TW: "已儲存 %{count} 項變更"

@@ -380,3 +380,88 @@ async fn a_read_only_sqlite_tab_cannot_write() {
     let count = run(&conn, "SELECT count(*) FROM users", 100).await;
     assert_eq!(text(&count.rows[0][0]), "3");
 }
+
+#[tokio::test]
+async fn edits_apply_together_or_not_at_all() {
+    use dataforge_driver::{Change, Field, edit};
+
+    let (_db, session) = shop("edits").await;
+    let users = main_table("users");
+    let id = |n: &str| vec![Field::new("id", Cell::Text(n.into()), true)];
+    let email = |value: &str| Field::new("email", Cell::Text(value.into()), false);
+    let changes = [
+        Change::Update {
+            key: id("1"),
+            values: vec![
+                email("it's@example.com"),
+                Field::new("score", Cell::Null, true),
+            ],
+        },
+        Change::Insert {
+            values: vec![email(r"back\slash@example.com")],
+        },
+        Change::Delete { key: id("3") },
+    ];
+    let statements = edit::statements(DbKind::Sqlite, &users, &changes);
+    session.apply("main", &statements, None).await.unwrap();
+    let rows = session
+        .fetch_table(&users, &FetchOptions::default())
+        .await
+        .unwrap()
+        .rows;
+    let emails: Vec<_> = rows.iter().map(|row| row[1].clone()).collect();
+    assert_eq!(
+        emails,
+        [
+            Cell::Text("it's@example.com".into()),
+            Cell::Text("b@example.com".into()),
+            Cell::Text(r"back\slash@example.com".into()),
+        ]
+    );
+    assert_eq!(rows[0][2], Cell::Null);
+    // The new row took the column's default.
+    assert_eq!(rows[2][2], Cell::Text("0.0".into()));
+
+    // A row that is gone fails the batch, and the change before it is
+    // rolled back with it.
+    let changes = [
+        Change::Update {
+            key: id("2"),
+            values: vec![email("changed@example.com")],
+        },
+        Change::Delete { key: id("3") },
+    ];
+    let statements = edit::statements(DbKind::Sqlite, &users, &changes);
+    let err = session.apply("main", &statements, None).await.unwrap_err();
+    assert_eq!(err.statement, Some(1));
+    assert!(matches!(err.error, DriverError::RowsChanged(0)));
+    // A server error names its statement too: emails are unique.
+    let bad = [Change::Insert {
+        values: vec![email("b@example.com")],
+    }];
+    let err = session
+        .apply(
+            "main",
+            &edit::statements(DbKind::Sqlite, &users, &bad),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.statement, Some(0));
+    let rows = session
+        .fetch_table(&users, &FetchOptions::default())
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(rows[1][1], Cell::Text("b@example.com".into()));
+    assert_eq!(rows.len(), 3);
+
+    let mut config = _db.config();
+    config.read_only = true;
+    let read_only = Session::connect(&config, None).await.unwrap();
+    let err = read_only
+        .apply("main", &statements, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err.error, DriverError::ReadOnly));
+}

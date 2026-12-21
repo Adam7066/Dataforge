@@ -121,6 +121,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!(","), ShowSettings, Some(CONTEXT)),
     ]);
     crate::query_view::init(cx);
+    crate::result_grid::init(cx);
     crate::table_view::init(cx);
     crate::completion::init(cx);
     install_themes(cx);
@@ -671,8 +672,19 @@ impl Workspace {
         false
     }
 
-    /// Quit, after asking what to do with unsaved queries if there are any.
+    /// Quit, after asking about unsaved table edits and then unsaved
+    /// queries, if there are any.
     fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_with_unsaved_edits(cx) {
+            self.activate_tab(ix, window, cx);
+            let workspace = cx.entity().downgrade();
+            self.confirm_discard_edits(ix, window, cx, move |window, cx| {
+                workspace
+                    .update(cx, |this, cx| this.request_quit(window, cx))
+                    .ok();
+            });
+            return;
+        }
         let unsaved = self.unsaved_queries(cx);
         if unsaved.is_empty() {
             self.quit(cx);
@@ -995,12 +1007,49 @@ impl Workspace {
         settings::open(self.store.clone(), window, cx);
     }
 
-    /// Close a tab, asking first if it holds an unsaved query.
+    /// The first table tab with edits not saved yet.
+    fn tab_with_unsaved_edits(&self, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|tab| match tab {
+            ContentTab::Table(view) => view.read(cx).has_changes(cx),
+            ContentTab::Query(_) => false,
+        })
+    }
+
+    /// Ask whether to discard the edits in the table tab at `ix`, calling
+    /// `discarded` once they are.
+    fn confirm_discard_edits(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        discarded: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        if let Some(ContentTab::Table(view)) = self.tabs.get(ix) {
+            view.update(cx, |view, cx| view.confirm_discard(discarded, window, cx));
+        }
+    }
+
+    /// Close a tab, asking first if it holds an unsaved query or edits.
     fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.tabs.get(ix) {
             Some(ContentTab::Query(view)) if view.read(cx).is_dirty(cx) => {
                 let view = view.clone();
                 self.ask_unsaved(vec![view.clone()], AfterUnsaved::Close(view), window, cx);
+            }
+            Some(ContentTab::Table(view)) if view.read(cx).has_changes(cx) => {
+                let id = view.entity_id();
+                let workspace = cx.entity().downgrade();
+                self.confirm_discard_edits(ix, window, cx, move |window, cx| {
+                    workspace
+                        .update(cx, |this, cx| {
+                            // Tabs may have moved while the question was up.
+                            let ix = this.tabs.iter().position(|tab| tab.entity_id() == id);
+                            if let Some(ix) = ix {
+                                this.remove_tab(ix, window, cx);
+                            }
+                        })
+                        .ok();
+                });
             }
             Some(_) => self.remove_tab(ix, window, cx),
             None => {}

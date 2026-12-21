@@ -311,3 +311,110 @@ async fn mariadb_runs_statements() {
     }
     mysql_round_trip(DbKind::MariaDb, 3307).await;
 }
+
+/// Edits on a table of their own: quoting round-trips, an update that sets a
+/// value to what it already is still counts its row, and a missing row
+/// rolls the batch back.
+async fn edits_round_trip(kind: DbKind, port: u16, database: &str, table: TableRef) {
+    use dataforge_driver::{Change, FetchOptions, Field, edit};
+
+    let session = session(kind, port).await;
+    let conn = session.open_query(Some(database), false).await.unwrap();
+    let name = table.qualified(kind);
+    run(&conn, &format!("DROP TABLE IF EXISTS {name}"), 10)
+        .await
+        .result
+        .unwrap();
+    run(
+        &conn,
+        &format!(
+            "CREATE TABLE {name} (id INT PRIMARY KEY, label VARCHAR(50), \
+             qty INT NOT NULL DEFAULT 5)"
+        ),
+        10,
+    )
+    .await
+    .result
+    .unwrap();
+    run(
+        &conn,
+        &format!("INSERT INTO {name} (id, label) VALUES (1, 'one'), (2, 'two')"),
+        10,
+    )
+    .await
+    .result
+    .unwrap();
+
+    let id = |n: &str| vec![Field::new("id", Cell::Text(n.into()), true)];
+    let label = |value: &str| Field::new("label", Cell::Text(value.into()), false);
+    let tricky = r"it's a \back\slash";
+    let changes = [
+        Change::Update {
+            key: id("1"),
+            values: vec![label(tricky)],
+        },
+        // Unchanged, but the row is there.
+        Change::Update {
+            key: id("2"),
+            values: vec![label("two")],
+        },
+        Change::Insert {
+            values: vec![Field::new("id", Cell::Text("3".into()), true)],
+        },
+    ];
+    let statements = edit::statements(kind, &table, &changes);
+    session.apply(database, &statements, None).await.unwrap();
+    let options = FetchOptions {
+        order_by: Some("id".into()),
+        ..FetchOptions::default()
+    };
+    let rows = session.fetch_table(&table, &options).await.unwrap().rows;
+    assert_eq!(text(&rows[0][1]), tricky);
+    assert_eq!(text(&rows[2][2]), "5");
+
+    let changes = [
+        Change::Delete { key: id("3") },
+        Change::Delete { key: id("99") },
+    ];
+    let err = session
+        .apply(database, &edit::statements(kind, &table, &changes), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.statement, Some(1));
+    assert!(matches!(err.error, DriverError::RowsChanged(0)));
+    let rows = session.fetch_table(&table, &options).await.unwrap().rows;
+    assert_eq!(rows.len(), 3, "the first delete was rolled back");
+
+    run(&conn, &format!("DROP TABLE {name}"), 10)
+        .await
+        .result
+        .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_edits_round_trip() {
+    if !enabled() {
+        return;
+    }
+    let table = TableRef {
+        database: "app_db".into(),
+        schema: Some("public".into()),
+        name: "dataforge_edit_test".into(),
+    };
+    edits_round_trip(DbKind::Postgres, 5432, "app_db", table).await;
+}
+
+#[tokio::test]
+async fn mysql_edits_round_trip() {
+    if !enabled() {
+        return;
+    }
+    for (kind, port) in [(DbKind::MySql, 3306), (DbKind::MariaDb, 3307)] {
+        let table = TableRef {
+            database: "shop".into(),
+            schema: None,
+            name: "dataforge_edit_test".into(),
+        };
+        edits_round_trip(kind, port, "shop", table).await;
+    }
+}

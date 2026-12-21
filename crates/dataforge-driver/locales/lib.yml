@@ -18,3 +18,12 @@ driver:
   plan_unreadable:
     en: "Couldn't read the query plan: %{error}"
     zh-TW: "無法解讀查詢計畫：%{error}"
+  row_gone:
+    en: "Couldn't find the row; it may have been deleted, or its key changed, since it was loaded. Nothing was saved."
+    zh-TW: 找不到這一列，可能在載入後被刪除或主鍵被修改，所有變更都沒有儲存
+  rows_changed:
+    en: "This change would affect %{count} rows instead of one. Nothing was saved."
+    zh-TW: "這項變更會影響 %{count} 列而不是一列，所有變更都沒有儲存"
+  read_only:
+    en: This connection is read-only.
+    zh-TW: 這個連線設為唯讀

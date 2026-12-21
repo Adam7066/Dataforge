@@ -8,6 +8,7 @@
 //! Everything here is async on tokio: call it from the app's I/O runtime,
 //! never from the UI thread.
 
+pub mod edit;
 mod model;
 mod mysql;
 pub mod plan;
@@ -21,6 +22,7 @@ mod tls;
 // Error messages, in the locale the app sets.
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub use edit::{Change, EditStatement, Field};
 pub use model::{
     Cell, ColumnInfo, FetchOptions, ForeignKeyInfo, IndexInfo, ResultColumn, ResultSet, SortOrder,
     TableRef, TableStructure, order_by, quote, select_sql,
@@ -66,6 +68,32 @@ pub enum DriverError {
     /// The SSH tunnel could not be started.
     #[error("{0}")]
     Ssh(String),
+    /// An edit meant for one row touched `0` rows instead: the row was
+    /// changed or removed since it was read.
+    #[error("{}", if *.0 == 0 { t!("driver.row_gone") } else { t!("driver.rows_changed", count = .0) })]
+    RowsChanged(u64),
+    /// The connection is set to read-only.
+    #[error("{}", t!("driver.read_only"))]
+    ReadOnly,
+}
+
+/// Why a batch of edits was not written. Nothing of it was.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct ApplyError {
+    /// The statement that failed, by index; `None` when the transaction
+    /// itself did.
+    pub statement: Option<usize>,
+    pub error: DriverError,
+}
+
+impl From<DriverError> for ApplyError {
+    fn from(error: DriverError) -> Self {
+        Self {
+            statement: None,
+            error,
+        }
+    }
 }
 
 impl From<tokio_postgres::Error> for DriverError {
@@ -188,6 +216,8 @@ pub struct Session {
     kind: DbKind,
     backend: Arc<Backend>,
     server_version: Arc<str>,
+    /// Edits are refused, whatever the server allows.
+    read_only: bool,
     /// Kept for as long as any clone or query connection uses it.
     tunnel: Option<Arc<ssh::Tunnel>>,
 }
@@ -254,6 +284,7 @@ impl Session {
             kind: config.kind,
             backend: Arc::new(backend),
             server_version: version.into(),
+            read_only: config.read_only,
             tunnel,
         })
     }
@@ -401,6 +432,65 @@ impl Session {
             dialect: self.plan_dialect(),
             _tunnel: self.tunnel.clone(),
         })
+    }
+
+    /// Run `statements`, a table tab's edits to a table in `database`, in
+    /// one transaction on a connection of their own, stopping them once they
+    /// have run `limit`. A statement that has to touch one row and touches
+    /// none or several, or any failure, rolls them all back.
+    pub async fn apply(
+        &self,
+        database: &str,
+        statements: &[EditStatement],
+        limit: Option<Duration>,
+    ) -> Result<(), ApplyError> {
+        if self.read_only {
+            return Err(DriverError::ReadOnly.into());
+        }
+        let backend = match &*self.backend {
+            Backend::Postgres(session) => {
+                QueryBackend::Postgres(session.open_query(Some(database), false).await?)
+            }
+            Backend::MySql(session) => QueryBackend::MySql(session.open_edit(database).await?),
+            Backend::Sqlite(session) => QueryBackend::Sqlite(session.open_query(false).await?),
+        };
+        let conn = QueryConnection {
+            backend,
+            dialect: self.plan_dialect(),
+            _tunnel: self.tunnel.clone(),
+        };
+        let begin = match self.kind {
+            DbKind::MySql | DbKind::MariaDb => "START TRANSACTION",
+            DbKind::Postgres | DbKind::Sqlite => "BEGIN",
+        };
+        // Statements here return no rows; the channel only satisfies `run`.
+        let (events, _received) = tokio::sync::mpsc::unbounded_channel();
+        let failed_at = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        let work = async {
+            conn.run(begin, 0, &events).await?;
+            for (ix, statement) in statements.iter().enumerate() {
+                failed_at.store(ix, std::sync::atomic::Ordering::Relaxed);
+                let outcome = conn.run(&statement.sql, 0, &events).await?;
+                let touched = outcome.affected.unwrap_or(0);
+                if statement.one_row && touched != 1 {
+                    return Err(DriverError::RowsChanged(touched));
+                }
+            }
+            failed_at.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+            conn.run("COMMIT", 0, &events).await?;
+            Ok(())
+        };
+        let result = conn.within(limit, work).await;
+        let Err(error) = result else {
+            return Ok(());
+        };
+        // Closing the connection rolls back too; saying so ends it sooner.
+        let _ = tokio::time::timeout(STOP_GRACE, conn.run("ROLLBACK", 0, &events)).await;
+        let statement = match failed_at.load(std::sync::atomic::Ordering::Relaxed) {
+            usize::MAX => None,
+            ix => Some(ix),
+        };
+        Err(ApplyError { statement, error })
     }
 
     /// How this server shows query plans.

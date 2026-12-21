@@ -132,6 +132,31 @@ impl Session {
         })
     }
 
+    /// A connection of its own to write a table tab's edits on `database`.
+    /// An `UPDATE` reports the rows it matched rather than the ones it
+    /// changed, so a value set to what it already was still counts its
+    /// row; backslashes in string literals are escapes, as the statements
+    /// are written for.
+    pub(crate) async fn open_edit(&self, database: &str) -> Result<QueryConn, DriverError> {
+        let options = self
+            .options
+            .clone()
+            .db_name(Some(database))
+            .client_found_rows(true);
+        let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, Conn::new(options))
+            .await
+            .map_err(|_| DriverError::Timeout)??;
+        conn.query_drop(
+            "SET SESSION sql_mode = REPLACE(@@SESSION.sql_mode, 'NO_BACKSLASH_ESCAPES', '')",
+        )
+        .await?;
+        Ok(QueryConn {
+            id: conn.id(),
+            conn: Mutex::new(conn),
+            admin: self.pool.clone(),
+        })
+    }
+
     async fn conn(&self) -> Result<Conn, DriverError> {
         Ok(self.pool.get_conn().await?)
     }

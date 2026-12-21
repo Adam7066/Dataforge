@@ -132,6 +132,11 @@ impl Catalog {
         self.live.get(&id).map(|live| &live.session)
     }
 
+    /// The settings the open session for `id` was made with.
+    pub fn live_config(&self, id: ConnectionId) -> Option<&ConnectionConfig> {
+        self.live.get(&id).map(|live| &live.config)
+    }
+
     pub fn is_connected(&self, id: ConnectionId) -> bool {
         self.live.contains_key(&id)
     }

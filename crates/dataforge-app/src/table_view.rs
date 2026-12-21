@@ -4,6 +4,11 @@
 //! panel holds the `WHERE` and `ORDER BY` clauses (a header click writes the
 //! latter), and only one page is held in memory. The columns panel hides
 //! columns of the page already fetched.
+//!
+//! The page can be edited when the table has a primary key and the
+//! connection is not read-only. Edits stay on screen until saved: saving
+//! shows the statements they make, then runs them in one transaction.
+//! Anything that fetches the page again asks before dropping them.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -11,17 +16,21 @@ use std::time::{Duration, Instant};
 
 use dataforge_core::ConnectionId;
 use dataforge_driver::{
-    FetchOptions, SortOrder, TableKind, TableRef, order_by, select_sql, time_limited,
+    EditStatement, FetchOptions, SortOrder, TableKind, TableRef, edit, order_by, select_sql,
+    time_limited,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
+    dialog::DialogFooter,
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    notification::Notification,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     table::DataTable,
     tooltip::Tooltip,
@@ -36,18 +45,55 @@ use crate::completion;
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
 use crate::runtime;
 
-actions!(table_view, [ApplyConditions]);
+actions!(
+    table_view,
+    [ApplyConditions, EditCell, DeleteRow, SaveChanges]
+);
 
+const CONTEXT: &str = "TableView";
 const CONDITIONS_CONTEXT: &str = "TableConditions";
 
 pub fn init(cx: &mut App) {
     // The editors bind Cmd-Enter themselves; a binding inside the
     // conditions panel takes precedence.
-    cx.bind_keys([KeyBinding::new(
-        shortcut!("enter"),
-        ApplyConditions,
-        Some("TableConditions > Input"),
-    )]);
+    cx.bind_keys([
+        KeyBinding::new(
+            shortcut!("enter"),
+            ApplyConditions,
+            Some("TableConditions > Input"),
+        ),
+        // On the grid only: an input typed into keeps these keys.
+        KeyBinding::new("enter", EditCell, Some("TableView > DataTable")),
+        KeyBinding::new("backspace", DeleteRow, Some("TableView > DataTable")),
+        KeyBinding::new("delete", DeleteRow, Some("TableView > DataTable")),
+        KeyBinding::new(shortcut!("s"), SaveChanges, Some(CONTEXT)),
+    ]);
+}
+
+/// Why the page cannot be edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Locked {
+    View,
+    ReadOnly,
+    NoKey,
+    /// The table's structure, which names its key, is not known yet.
+    Loading,
+    NoStructure,
+}
+
+impl Locked {
+    fn reason(self) -> Option<SharedString> {
+        Some(
+            match self {
+                Locked::View => t!("table_view.edit.locked_view"),
+                Locked::ReadOnly => t!("table_view.edit.locked_read_only"),
+                Locked::NoKey => t!("table_view.edit.locked_no_key"),
+                Locked::NoStructure => t!("table_view.edit.locked_no_structure"),
+                Locked::Loading => return None,
+            }
+            .into(),
+        )
+    }
 }
 
 /// The page sizes offered in the footer.
@@ -95,8 +141,11 @@ pub struct TableView {
     grid: Grid,
     state: PageState,
     total: Total,
+    /// Edits are being written; the grid takes no more until that is over.
+    saving: bool,
     _load: Task<()>,
     _count: Task<()>,
+    _save: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,7 +208,11 @@ impl TableView {
                 cx.notify();
             }
         });
-        let estimates = cx.observe(&catalog, |_, _, cx| cx.notify());
+        // The structure arriving tells whether the page can be edited.
+        let estimates = cx.observe(&catalog, |this, _, cx| {
+            this.sync_editable(cx);
+            cx.notify();
+        });
         catalog.update(cx, |catalog, cx| {
             catalog.ensure_structure(connection, &table, cx)
         });
@@ -185,8 +238,10 @@ impl TableView {
             grid,
             state: PageState::Loading,
             total: Total::Unknown,
+            saving: false,
             _load: Task::ready(()),
             _count: Task::ready(()),
+            _save: Task::ready(()),
             _subscriptions: vec![estimates, cells, searched],
         };
         this.reload(cx);
@@ -203,6 +258,369 @@ impl TableView {
 
     pub fn kind(&self) -> TableKind {
         self.kind
+    }
+
+    /// Whether there are edits not saved yet.
+    pub fn has_changes(&self, cx: &App) -> bool {
+        !self.grid.read(cx).delegate().edits().is_empty()
+    }
+
+    /// The key columns' indexes in the page, or why the page cannot be
+    /// edited.
+    fn edit_key(&self, cx: &App) -> Result<Vec<usize>, Locked> {
+        if self.kind != TableKind::Table {
+            return Err(Locked::View);
+        }
+        let catalog = self.catalog.read(cx);
+        match catalog.live_config(self.connection) {
+            // Disconnected: nothing to say until it is connected again.
+            None => return Err(Locked::Loading),
+            Some(config) if config.read_only => return Err(Locked::ReadOnly),
+            Some(_) => {}
+        }
+        let structure = match catalog.structure(self.connection, &self.table) {
+            Some(Fetch::Ready(structure)) => structure,
+            Some(Fetch::Failed(_)) => return Err(Locked::NoStructure),
+            _ => return Err(Locked::Loading),
+        };
+        let columns = self.grid.read(cx).delegate().columns();
+        let key: Option<Vec<usize>> = structure
+            .columns
+            .iter()
+            .filter(|column| column.primary_key)
+            .map(|column| columns.iter().position(|c| c.name == column.name))
+            .collect();
+        match key {
+            Some(key) if !key.is_empty() => Ok(key),
+            // Every key column has to be on the page to find its rows.
+            _ => Err(Locked::NoKey),
+        }
+    }
+
+    /// Let the grid be edited when the page can be, and not while saving.
+    fn sync_editable(&mut self, cx: &mut Context<Self>) {
+        let editable = !self.saving
+            && matches!(self.state, PageState::Loaded { .. })
+            && self.edit_key(cx).is_ok();
+        if self.grid.read(cx).delegate().is_editable() == editable {
+            return;
+        }
+        let on_edit: Option<result_grid::EditHandler> = editable.then(|| {
+            let view = cx.entity().downgrade();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                // The grid is mid-update; the toolbar redraws after.
+                let view = view.clone();
+                window.defer(cx, move |_, cx| {
+                    view.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }) as result_grid::EditHandler
+        });
+        self.grid.update(cx, |grid, cx| {
+            grid.delegate_mut().set_editable(on_edit);
+            cx.notify();
+        });
+    }
+
+    /// Run `then` once unsaved edits are out of the way: now when there are
+    /// none, after the user agrees to discard them when there are.
+    fn after_discarding(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if !self.has_changes(cx) {
+            then(self, window, cx);
+            return;
+        }
+        let view = cx.entity().downgrade();
+        let then = std::cell::RefCell::new(Some(then));
+        self.confirm_discard(
+            move |window, cx| {
+                if let Some(then) = then.borrow_mut().take() {
+                    view.update(cx, |view, cx| then(view, window, cx)).ok();
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ask whether to discard the unsaved edits; when the user agrees, drop
+    /// them and call `discarded`.
+    pub fn confirm_discard(
+        &mut self,
+        discarded: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let count = self.grid.read(cx).delegate().edits().count();
+        let title: SharedString = if count == 1 {
+            t!("table_view.edit.discard_title_one").into()
+        } else {
+            t!("table_view.edit.discard_title", count = count).into()
+        };
+        let body: SharedString = t!("table_view.edit.discard_body", table = self.table.name).into();
+        let grid = self.grid.clone();
+        let discarded = Rc::new(discarded);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let grid = grid.clone();
+            let discarded = discarded.clone();
+            alert
+                .title(title.clone())
+                .description(body.clone())
+                .confirm()
+                .ok_text(t!("table_view.edit.discard_confirm"))
+                .cancel_text(t!("table_view.edit.cancel"))
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    grid.update(cx, |grid, cx| {
+                        grid.delegate_mut().clear_edits();
+                        cx.notify();
+                    });
+                    let discarded = discarded.clone();
+                    // After the dialog has closed, so what follows may open
+                    // one of its own.
+                    window.defer(cx, move |window, cx| discarded(window, cx));
+                    true
+                })
+        });
+    }
+
+    fn discard_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        self.confirm_discard(
+            move |_, cx| {
+                view.update(cx, |_, cx| cx.notify()).ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if result_grid::add_row(&self.grid, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Mark the selected row for deletion, or bring it back.
+    fn toggle_delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = result_grid::selected_row(&self.grid, cx) {
+            result_grid::toggle_delete(&self.grid, row, window, cx);
+        }
+    }
+
+    fn on_edit_cell(&mut self, _: &EditCell, window: &mut Window, cx: &mut Context<Self>) {
+        // The cell's own input matches these keys too; it keeps them.
+        if self.grid.read(cx).delegate().is_editing() {
+            cx.propagate();
+            return;
+        }
+        let cell = self.grid.read(cx).selected_cell();
+        if let Some((row, col)) = cell
+            && self.grid.read(cx).delegate().is_editable()
+        {
+            result_grid::edit_cell(&self.grid, row, col, window, cx);
+        }
+    }
+
+    fn on_delete_row(&mut self, _: &DeleteRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.grid.read(cx).delegate().is_editing() {
+            cx.propagate();
+            return;
+        }
+        // A whole row selected, not a cell: Backspace on a cell does not
+        // take its row with it.
+        let row = self.grid.read(cx).selected_row();
+        if let Some(row) = row
+            && self.grid.read(cx).delegate().is_editable()
+        {
+            result_grid::toggle_delete(&self.grid, row, window, cx);
+        }
+    }
+
+    fn on_save_changes(&mut self, _: &SaveChanges, window: &mut Window, cx: &mut Context<Self>) {
+        self.review(window, cx);
+    }
+
+    /// Show the statements the edits make, to save them from there.
+    fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || !self.has_changes(cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        let Ok(key) = self.edit_key(cx) else {
+            return;
+        };
+        let Some(session) = self.catalog.read(cx).session(self.connection).cloned() else {
+            return;
+        };
+        let changes = self.grid.read(cx).delegate().changes(&key);
+        let statements = edit::statements(session.kind(), &self.table, &changes);
+        let count = statements.len();
+        let title: SharedString =
+            t!("table_view.edit.review_title", table = self.table.name).into();
+        let body: SharedString = if count == 1 {
+            t!("table_view.edit.review_body_one").into()
+        } else {
+            t!("table_view.edit.review_body", count = count).into()
+        };
+        let script: String = statements
+            .iter()
+            .map(|statement| format!("{};", statement.sql))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let view = cx.entity().downgrade();
+        let statements = Rc::new(statements);
+        let save_focus = cx.focus_handle();
+        let focus = save_focus.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let save = {
+                let (view, statements) = (view.clone(), statements.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    view.update(cx, |view, cx| view.save((*statements).clone(), window, cx))
+                        .ok();
+                }
+            };
+            let script = script.clone();
+            dialog
+                .title(title.clone())
+                .w(px(720.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(body.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("edit-statements")
+                                .max_h(px(360.))
+                                .p_2()
+                                .rounded_md()
+                                .bg(cx.theme().muted)
+                                .text_sm()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .children(statements.iter().map(|statement| {
+                                    div().py_0p5().child(format!("{};", statement.sql))
+                                }))
+                                .overflow_y_scrollbar(),
+                        ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("edit-copy-sql")
+                                .ghost()
+                                .label(t!("table_view.edit.copy_sql"))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(script.clone()))
+                                }),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("edit-review-cancel")
+                                .outline()
+                                .label(t!("table_view.edit.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("edit-review-save")
+                                .primary()
+                                .label(t!("table_view.edit.save"))
+                                .track_focus(&focus)
+                                .on_click(save),
+                        ),
+                )
+        });
+        save_focus.focus(window, cx);
+    }
+
+    /// Run `statements` in one transaction; on success fetch the page again,
+    /// on failure keep the edits and say which statement failed.
+    fn save(
+        &mut self,
+        statements: Vec<EditStatement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.catalog.read(cx).session(self.connection).cloned() else {
+            return;
+        };
+        self.saving = true;
+        self.sync_editable(cx);
+        cx.notify();
+        let database = self.table.database.clone();
+        let limit = crate::settings::get(cx).table_timeout();
+        let count = statements.len();
+        let job = runtime::spawn({
+            let statements = statements.clone();
+            async move { session.apply(&database, &statements, limit).await }
+        });
+        self._save = cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match result {
+                    Ok(Ok(())) => {
+                        this.grid.update(cx, |grid, cx| {
+                            grid.delegate_mut().clear_edits();
+                            cx.notify();
+                        });
+                        this.total = Total::Unknown;
+                        this.reload(cx);
+                        let message = if count == 1 {
+                            t!("table_view.edit.saved_one")
+                        } else {
+                            t!("table_view.edit.saved", count = count)
+                        };
+                        window.push_notification(Notification::success(message), cx);
+                    }
+                    Ok(Err(err)) => {
+                        let statement = err
+                            .statement
+                            .and_then(|ix| statements.get(ix))
+                            .map(|statement| statement.sql.clone());
+                        this.show_save_error(err.to_string(), statement, window, cx);
+                    }
+                    Err(err) => this.show_save_error(err.to_string(), None, window, cx),
+                }
+                this.sync_editable(cx);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn show_save_error(
+        &self,
+        error: String,
+        statement: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let description: SharedString = match statement {
+            Some(statement) => t!(
+                "table_view.edit.failed_statement",
+                error = error,
+                statement = statement
+            )
+            .into(),
+            None => error.into(),
+        };
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(t!("table_view.edit.save_failed"))
+                .description(description.clone())
+                .ok_text(t!("table_view.edit.ok"))
+        });
     }
 
     /// Fetch the current page again.
@@ -226,6 +644,7 @@ impl TableView {
             filter: self.applied_filter.clone(),
         };
         self.sql = Some(select_sql(session.kind(), &self.table, &options).into());
+        self.sync_editable(cx);
         let table = self.table.clone();
         let sort = self.sort.clone();
         let started = Instant::now();
@@ -254,6 +673,7 @@ impl TableView {
                     Ok(Err(err)) => PageState::Failed(err.to_string().into()),
                     Err(err) => PageState::Failed(t!("table_view.job_failed", error = err).into()),
                 };
+                this.sync_editable(cx);
                 cx.notify();
             })
             .ok();
@@ -262,6 +682,17 @@ impl TableView {
 
     /// A header's sort button: write its `ORDER BY` and apply it.
     fn set_sort(
+        &mut self,
+        sort: Option<(String, SortOrder)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.after_discarding(window, cx, move |this, window, cx| {
+            this.apply_sort(sort, window, cx)
+        });
+    }
+
+    fn apply_sort(
         &mut self,
         sort: Option<(String, SortOrder)>,
         window: &mut Window,
@@ -281,12 +712,21 @@ impl TableView {
         self.reload(cx);
     }
 
-    fn on_apply_conditions(&mut self, _: &ApplyConditions, _: &mut Window, cx: &mut Context<Self>) {
-        self.apply_conditions(cx);
+    fn on_apply_conditions(
+        &mut self,
+        _: &ApplyConditions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_conditions(window, cx);
     }
 
     /// Apply what the `WHERE` and `ORDER BY` editors hold.
-    fn apply_conditions(&mut self, cx: &mut Context<Self>) {
+    fn apply_conditions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_discarding(window, cx, |this, _, cx| this.use_conditions(cx));
+    }
+
+    fn use_conditions(&mut self, cx: &mut Context<Self>) {
         let filter = typed(&self.filter.read(cx).value());
         let order = typed(&self.order.read(cx).value());
         if filter != self.applied_filter {
@@ -303,10 +743,12 @@ impl TableView {
     }
 
     fn clear_conditions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for editor in [&self.filter, &self.order] {
-            editor.update(cx, |editor, cx| editor.set_value("", window, cx));
-        }
-        self.apply_conditions(cx);
+        self.after_discarding(window, cx, |this, window, cx| {
+            for editor in [&this.filter, &this.order] {
+                editor.update(cx, |editor, cx| editor.set_value("", window, cx));
+            }
+            this.use_conditions(cx);
+        });
     }
 
     fn conditions_applied(&self) -> bool {
@@ -314,7 +756,11 @@ impl TableView {
     }
 
     /// Re-read the page, the row count, and the table's structure.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_discarding(window, cx, |this, _, cx| this.read_again(cx));
+    }
+
+    fn read_again(&mut self, cx: &mut Context<Self>) {
         self.total = Total::Unknown;
         let (connection, table) = (self.connection, self.table.clone());
         self.catalog.update(cx, |catalog, cx| {
@@ -324,21 +770,25 @@ impl TableView {
         self.reload(cx);
     }
 
-    fn go_to_page(&mut self, page: u64, cx: &mut Context<Self>) {
-        self.page = page;
-        self.reload(cx);
+    fn go_to_page(&mut self, page: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_discarding(window, cx, move |this, _, cx| {
+            this.page = page;
+            this.reload(cx);
+        });
     }
 
     /// Change the page size, staying on the page that holds the first row
     /// shown now.
-    fn set_page_size(&mut self, size: u64, cx: &mut Context<Self>) {
+    fn set_page_size(&mut self, size: u64, window: &mut Window, cx: &mut Context<Self>) {
         if size == self.page_size {
             return;
         }
-        let first_row = self.page * self.page_size;
-        self.page_size = size;
-        self.page = first_row / size;
-        self.reload(cx);
+        self.after_discarding(window, cx, move |this, _, cx| {
+            let first_row = this.page * this.page_size;
+            this.page_size = size;
+            this.page = first_row / size;
+            this.reload(cx);
+        });
     }
 
     /// Pages in the table, when the exact row count is known.
@@ -502,15 +952,112 @@ impl TableView {
                     .tooltip(t!("table_view.columns_tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_columns(cx))),
             )
+            .child(self.render_edit_tools(cx))
             .child(div().flex_1())
+            .child(self.render_save_tools(cx))
             .child(
                 Button::new("table-refresh")
                     .ghost()
                     .small()
                     .icon(IconName::RefreshCw)
                     .tooltip(t!("table_view.refresh"))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
+    }
+
+    /// Adding and deleting rows, or why the table cannot be edited.
+    fn render_edit_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.edit_key(cx) {
+            Ok(_) => {
+                let disabled = self.saving || !matches!(self.state, PageState::Loaded { .. });
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("table-add-row")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(t!("table_view.edit.add_row"))
+                            .disabled(disabled)
+                            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+                    )
+                    .child(
+                        Button::new("table-delete-row")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Minus)
+                            .tooltip(t!("table_view.edit.delete_row_tooltip"))
+                            .disabled(
+                                disabled || result_grid::selected_row(&self.grid, cx).is_none(),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_delete_selected(window, cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Err(locked) => match locked.reason() {
+                Some(reason) => h_flex()
+                    .id("table-locked")
+                    .gap_1()
+                    .px_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::Lock).xsmall())
+                    .child(t!("table_view.edit.read_only"))
+                    .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+        }
+    }
+
+    /// How many edits wait, with buttons to discard or save them.
+    fn render_save_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.saving {
+            return h_flex()
+                .gap_1()
+                .px_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().xsmall())
+                .child(t!("table_view.edit.saving"))
+                .into_any_element();
+        }
+        let count = self.grid.read(cx).delegate().edits().count();
+        if count == 0 {
+            return div().into_any_element();
+        }
+        let label = if count == 1 {
+            t!("table_view.edit.changes_one")
+        } else {
+            t!("table_view.edit.changes", count = count)
+        };
+        h_flex()
+            .gap_1()
+            .child(
+                div()
+                    .px_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+            .child(
+                Button::new("table-discard")
+                    .ghost()
+                    .small()
+                    .label(t!("table_view.edit.discard"))
+                    .on_click(cx.listener(|this, _, window, cx| this.discard_changes(window, cx))),
+            )
+            .child(
+                Button::new("table-save")
+                    .primary()
+                    .small()
+                    .label(t!("table_view.edit.review"))
+                    .tooltip(t!("table_view.edit.review_tooltip"))
+                    .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
+            )
+            .into_any_element()
     }
 
     /// One condition editor under a header naming its clause.
@@ -571,7 +1118,7 @@ impl TableView {
                     .xsmall()
                     .label(t!("table_view.apply"))
                     .tooltip(t!("table_view.apply_tooltip"))
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_conditions(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.apply_conditions(window, cx))),
             )
             .into_any_element()
     }
@@ -822,9 +1369,11 @@ impl TableView {
                                     count = group_digits(option)
                                 ))
                                 .checked(option == size)
-                                .on_click(move |_, _, cx| {
-                                    view.update(cx, |view, cx| view.set_page_size(option, cx))
-                                        .ok();
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |view, cx| {
+                                        view.set_page_size(option, window, cx)
+                                    })
+                                    .ok();
                                 }),
                             );
                         }
@@ -841,7 +1390,9 @@ impl TableView {
                             .icon(IconName::ChevronFirst)
                             .tooltip(t!("table_view.first_page"))
                             .disabled(self.page == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.go_to_page(0, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.go_to_page(0, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("table-previous-page")
@@ -850,9 +1401,9 @@ impl TableView {
                             .icon(IconName::ChevronLeft)
                             .tooltip(t!("table_view.previous_page"))
                             .disabled(self.page == 0)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 let page = this.page.saturating_sub(1);
-                                this.go_to_page(page, cx)
+                                this.go_to_page(page, window, cx)
                             })),
                     )
                     .child(div().id("table-page").px_1().child(page_label))
@@ -863,9 +1414,9 @@ impl TableView {
                             .icon(IconName::ChevronRight)
                             .tooltip(t!("table_view.next_page"))
                             .disabled(!has_next)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 let page = this.page + 1;
-                                this.go_to_page(page, cx)
+                                this.go_to_page(page, window, cx)
                             })),
                     )
                     .child(
@@ -879,9 +1430,9 @@ impl TableView {
                                 t!("table_view.last_page_uncounted")
                             })
                             .disabled(pages.is_none_or(|pages| self.page + 1 >= pages))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(pages) = this.page_count() {
-                                    this.go_to_page(pages - 1, cx)
+                                    this.go_to_page(pages - 1, window, cx)
                                 }
                             })),
                     ),
@@ -966,6 +1517,10 @@ impl Render for TableView {
         };
         v_flex()
             .size_full()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::on_edit_cell))
+            .on_action(cx.listener(Self::on_delete_row))
+            .on_action(cx.listener(Self::on_save_changes))
             .child(self.render_toolbar(cx))
             .child(div().flex_1().min_h_0().child(main))
             .child(self.render_footer(cx))

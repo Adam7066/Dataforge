@@ -36,6 +36,7 @@ mod result_grid;
 pub mod runtime;
 mod saved_queries;
 pub mod settings;
+mod table_edit;
 mod table_view;
 pub mod workspace;
 

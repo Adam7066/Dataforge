@@ -29,7 +29,8 @@ gpui_kit::assets::icon_assets!(
         ChevronLast,
         Funnel,
         Columns3,
-        ListTree
+        ListTree,
+        Lock
     ]
 );
 

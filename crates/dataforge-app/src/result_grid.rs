@@ -1,17 +1,24 @@
 //! The grid that shows rows from the server, shared by table tabs and query
 //! results: values cut to one line, NULL set apart, a menu on every cell to
 //! copy it or its row, and a dialog with the whole value.
+//!
+//! A table tab can make its grid editable: a cell is then typed into in
+//! place (or in a dialog, for values on several lines), rows are added and
+//! marked for deletion, and every change is held in [`Edits`] until the tab
+//! saves or discards it.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
-use dataforge_driver::{Cell, ResultColumn, SortOrder};
+use dataforge_driver::{Cell, Change, ResultColumn, SortOrder};
 use gpui_kit::component::{
-    ActiveTheme as _, WindowExt as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
     table::{Column, ColumnSort, TableDelegate, TableEvent, TableState},
@@ -20,31 +27,68 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_i18n::t;
 
+use crate::table_edit::{Edits, RowState, Shown};
+
+actions!(result_grid, [CancelCellEdit]);
+
+/// Wraps the input a cell is typed into.
+const EDITOR_CONTEXT: &str = "CellEditor";
+
+pub fn init(cx: &mut App) {
+    // Added after the input's own Escape binding, so this one wins.
+    cx.bind_keys([KeyBinding::new(
+        "escape",
+        CancelCellEdit,
+        Some("CellEditor > Input"),
+    )]);
+}
+
 /// Characters of a value drawn in a cell; the rest waits for a detail view.
 const PREVIEW_CHARS: usize = 200;
 /// Bytes of a binary value drawn as hex.
 const PREVIEW_BYTES: usize = 16;
 
+/// Stands for a line break in a cell. An arrow rather than ⏎, which fewer
+/// fonts have.
+const LINE_BREAK: char = '↵';
+
 /// What a cell draws: long text cut short and kept on one line.
 pub fn preview(cell: &Cell) -> SharedString {
+    preview_marked(cell).0
+}
+
+/// [`preview`], with where it put [`LINE_BREAK`]s for line breaks, so they
+/// can be drawn apart from the same character in the value itself.
+fn preview_marked(cell: &Cell) -> (SharedString, Vec<Range<usize>>) {
     match cell {
-        Cell::Null => "NULL".into(),
         Cell::Text(text) => {
             let mut out = String::new();
+            let mut marks = Vec::new();
             for (i, c) in text.chars().enumerate() {
                 if i == PREVIEW_CHARS {
                     out.push('…');
                     break;
                 }
                 match c {
-                    '\n' => out.push('⏎'),
+                    '\n' => {
+                        let start = out.len();
+                        out.push(LINE_BREAK);
+                        marks.push(start..out.len());
+                    }
                     '\r' => {}
                     '\t' => out.push(' '),
                     c => out.push(c),
                 }
             }
-            out.into()
+            (out.into(), marks)
         }
+        other => (preview_other(other), Vec::new()),
+    }
+}
+
+fn preview_other(cell: &Cell) -> SharedString {
+    match cell {
+        Cell::Null | Cell::Text(_) => "NULL".into(),
         Cell::Bytes(bytes) => {
             let hex: String = bytes
                 .iter()
@@ -154,6 +198,30 @@ fn compare(a: &Cell, b: &Cell, numeric: bool) -> Ordering {
 
 pub type SortHandler = Rc<dyn Fn(Option<(String, SortOrder)>, &mut Window, &mut App)>;
 
+/// Told when the edits change. Called while the grid is being updated.
+pub type EditHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The cell being typed into.
+struct CellEditor {
+    row: usize,
+    /// Index into the columns, shown or not.
+    col: usize,
+    /// What the input started with: confirming it unchanged changes nothing,
+    /// so NULL and DEFAULT survive a look.
+    initial: String,
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
+/// How a cell is edited when asked to.
+enum EditMode {
+    Inline(String),
+    /// Values on several lines.
+    Dialog,
+    /// Not editable here: the grid or row is not, or the value is binary.
+    View,
+}
+
 /// Who orders the rows when a header's sort button is pressed.
 pub enum Sorting {
     /// The owner fetches the rows again in the new order. Called once the
@@ -178,6 +246,10 @@ pub struct ResultRows {
     sorting: Sorting,
     loading: bool,
     empty_text: SharedString,
+    /// Set when the rows can be edited.
+    on_edit: Option<EditHandler>,
+    edits: Edits,
+    editor: Option<CellEditor>,
 }
 
 impl ResultRows {
@@ -193,6 +265,90 @@ impl ResultRows {
             sorting,
             loading: false,
             empty_text: empty_text.into(),
+            on_edit: None,
+            edits: Edits::default(),
+            editor: None,
+        }
+    }
+
+    /// Let the rows be edited, calling `on_edit` when the edits change, or
+    /// stop with `None`.
+    pub fn set_editable(&mut self, on_edit: Option<EditHandler>) {
+        if on_edit.is_none() {
+            self.editor = None;
+        }
+        self.on_edit = on_edit;
+    }
+
+    /// Whether a cell is being typed into.
+    pub fn is_editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    pub fn is_editable(&self) -> bool {
+        self.on_edit.is_some()
+    }
+
+    pub fn edits(&self) -> &Edits {
+        &self.edits
+    }
+
+    /// The edits as changes, the rows found by the `key` columns' indexes.
+    pub fn changes(&self, key: &[usize]) -> Vec<Change> {
+        self.edits.changes(&self.columns, &self.rows, key)
+    }
+
+    pub fn clear_edits(&mut self) {
+        self.edits.clear();
+        self.editor = None;
+    }
+
+    /// What the cell at `row` and `col` (counting every column) shows.
+    fn shown(&self, row: usize, col: usize) -> Option<Shown<'_>> {
+        self.edits.shown(&self.rows, row, col)
+    }
+
+    fn row_state(&self, row: usize) -> RowState {
+        if row >= self.rows.len() + self.edits.added_rows() {
+            // The filler rows below the last.
+            return RowState::Loaded;
+        }
+        self.edits.row_state(row, self.rows.len())
+    }
+
+    /// Rows shown, the added ones included.
+    fn len(&self) -> usize {
+        self.rows.len() + self.edits.added_rows()
+    }
+
+    fn edit_mode(&self, row: usize, col: usize) -> EditMode {
+        let Some(source) = self.source(col) else {
+            return EditMode::View;
+        };
+        if !self.is_editable() || self.row_state(row) == RowState::Deleted {
+            return EditMode::View;
+        }
+        match self.shown(row, source) {
+            Some(Shown::Original(Cell::Bytes(_)) | Shown::Changed(Cell::Bytes(_))) | None => {
+                EditMode::View
+            }
+            Some(Shown::Original(Cell::Text(text)) | Shown::Changed(Cell::Text(text))) => {
+                if text.contains('\n') {
+                    EditMode::Dialog
+                } else {
+                    EditMode::Inline(text.to_string())
+                }
+            }
+            Some(Shown::Original(Cell::Null) | Shown::Changed(Cell::Null) | Shown::Default) => {
+                EditMode::Inline(String::new())
+            }
+        }
+    }
+
+    /// Tell the owner the edits changed.
+    fn edited(&self, window: &mut Window, cx: &mut App) {
+        if let Some(on_edit) = self.on_edit.clone() {
+            on_edit(window, cx);
         }
     }
 
@@ -243,6 +399,7 @@ impl ResultRows {
         self.rows = rows;
         self.arrival = None;
         self.sort = sort;
+        self.clear_edits();
     }
 
     /// Add rows that arrived after the first ones.
@@ -282,17 +439,23 @@ impl ResultRows {
         self.shown.get(col).copied()
     }
 
-    /// The row's values in the shown columns.
+    /// The row's values in the shown columns, as edited; a default as NULL.
     fn shown_cells(&self, row: usize) -> Option<Vec<Cell>> {
-        let row = self.rows.get(row)?;
-        Some(self.shown.iter().map(|&ix| row[ix].clone()).collect())
+        self.shown
+            .iter()
+            .map(|&ix| {
+                let shown = self.shown(row, ix)?;
+                Some(shown.cell().cloned().unwrap_or(Cell::Null))
+            })
+            .collect()
     }
 
+    /// The cell's column and value as edited; `None` for a default.
     fn cell(&self, row: usize, col: usize) -> Option<(ResultColumn, Cell)> {
         let col = self.source(col)?;
         Some((
             self.columns.get(col)?.clone(),
-            self.rows.get(row)?.get(col)?.clone(),
+            self.shown(row, col)?.cell()?.clone(),
         ))
     }
 }
@@ -303,7 +466,7 @@ impl TableDelegate for ResultRows {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
+        self.len()
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
@@ -357,6 +520,20 @@ impl TableDelegate for ResultRows {
         }
     }
 
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let tr = div().id(("row", row));
+        match self.row_state(row) {
+            RowState::Loaded => tr,
+            RowState::Added => tr.bg(cx.theme().success.opacity(0.12)),
+            RowState::Deleted => tr.bg(cx.theme().danger.opacity(0.12)),
+        }
+    }
+
     fn render_td(
         &mut self,
         row: usize,
@@ -365,28 +542,76 @@ impl TableDelegate for ResultRows {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let source = self.shown[col];
-        let cell = &self.rows[row][source];
+        let id = ElementId::NamedInteger("td".into(), (row * self.columns.len() + source) as u64);
+        if let Some(editor) = &self.editor
+            && editor.row == row
+            && editor.col == source
+        {
+            // Clicks inside stay with the input instead of selecting the
+            // cell, which would take the focus away.
+            return div()
+                .id(id)
+                .w_full()
+                .key_context(EDITOR_CONTEXT)
+                .on_action(cx.listener(|table, _: &CancelCellEdit, window, cx| {
+                    cancel_edit(table, window, cx)
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(Input::new(&editor.input).small().appearance(false))
+                .into_any_element();
+        }
         let muted = cx.theme().muted_foreground;
+        let numeric = self.columns[source].numeric;
+        let deleted = self.row_state(row) == RowState::Deleted;
+        let shown = self.shown(row, source);
+        let ((text, marks), changed) = match shown {
+            Some(Shown::Original(cell)) => (preview_marked(cell), false),
+            Some(Shown::Changed(cell)) => (preview_marked(cell), true),
+            Some(Shown::Default) => (("DEFAULT".into(), Vec::new()), false),
+            None => ((SharedString::default(), Vec::new()), false),
+        };
+        // Line breaks muted, apart from the text around them.
+        let marked = HighlightStyle {
+            color: Some(muted),
+            ..HighlightStyle::default()
+        };
+        let text = StyledText::new(text).with_highlights(marks.into_iter().map(|r| (r, marked)));
+        let plain = matches!(shown.and_then(Shown::cell), Some(Cell::Text(_)));
+        let italic = !matches!(
+            shown,
+            Some(Shown::Original(Cell::Text(_) | Cell::Bytes(_)))
+                | Some(Shown::Changed(Cell::Text(_) | Cell::Bytes(_)))
+        );
         let grid = cx.entity().downgrade();
         // The table swallows right-clicks on selectable cells, so each cell
         // carries its own menu, which also knows the column.
         div()
-            .id(ElementId::NamedInteger(
-                "td".into(),
-                (row * self.columns.len() + source) as u64,
-            ))
+            .id(id)
             .w_full()
-            .truncate()
-            .when(!matches!(cell, Cell::Text(_)), |this| {
-                this.text_color(muted)
-            })
-            .when(matches!(cell, Cell::Null), |this| this.italic())
-            .child(preview(cell))
-            .context_menu(move |menu, _, _| cell_menu(&grid, row, col, menu))
+            .flex()
+            .when(numeric, |this| this.justify_end())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(changed && !deleted, |this| {
+                        this.rounded_sm().bg(cx.theme().warning.opacity(0.25))
+                    })
+                    .when(!plain || deleted, |this| this.text_color(muted))
+                    .when(italic, |this| this.italic())
+                    .when(deleted, |this| this.line_through())
+                    .child(text),
+            )
+            .context_menu(move |menu, _, cx| cell_menu(&grid, row, col, menu, cx))
+            .into_any_element()
     }
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
-        self.rows.get(row)?.get(self.source(col)?).map(preview)
+        Some(match self.shown(row, self.source(col)?)? {
+            Shown::Original(cell) | Shown::Changed(cell) => preview(cell),
+            Shown::Default => "DEFAULT".into(),
+        })
     }
 
     fn render_empty(
@@ -405,7 +630,7 @@ impl TableDelegate for ResultRows {
     }
 
     fn loading(&self, _: &App) -> bool {
-        self.loading && self.rows.is_empty()
+        self.loading && self.len() == 0
     }
 }
 
@@ -420,7 +645,8 @@ pub fn new_grid(rows: ResultRows, window: &mut Window, cx: &mut App) -> Grid {
     })
 }
 
-/// Open the detail dialog when a cell of `grid` is double-clicked.
+/// Edit a cell of `grid` when it is double-clicked, or open the detail
+/// dialog for one that cannot be edited.
 pub fn show_details_on_double_click<T: 'static>(
     grid: &Grid,
     window: &mut Window,
@@ -428,9 +654,234 @@ pub fn show_details_on_double_click<T: 'static>(
 ) -> Subscription {
     cx.subscribe_in(grid, window, |_, grid, event, window, cx| {
         if let TableEvent::DoubleClickedCell(row, col) = event {
-            show_cell(grid, *row, *col, window, cx);
+            edit_cell(grid, *row, *col, window, cx);
         }
     })
+}
+
+/// Start editing the cell at `row`, `col` (counting shown columns): in
+/// place, in a dialog for a value on several lines, or only shown when it
+/// cannot be edited.
+pub fn edit_cell(grid: &Grid, row: usize, col: usize, window: &mut Window, cx: &mut App) {
+    let mode = grid.read(cx).delegate().edit_mode(row, col);
+    match mode {
+        EditMode::View => show_cell(grid, row, col, window, cx),
+        EditMode::Dialog => edit_in_dialog(grid, row, col, window, cx),
+        EditMode::Inline(text) => grid.update(cx, |table, cx| {
+            let Some(source) = table.delegate().source(col) else {
+                return;
+            };
+            let input = cx.new(|cx| InputState::new(window, cx));
+            input.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+                input.select_all(window, cx);
+            });
+            // After the click that got here is over: the table focuses
+            // itself on a cell click, which would take the focus back.
+            let focus = input.clone();
+            window.defer(cx, move |window, cx| {
+                focus.update(cx, |input, cx| input.focus(window, cx));
+            });
+            let events =
+                cx.subscribe_in(&input, window, |table, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => commit_edit(table, true, window, cx),
+                    InputEvent::Blur => commit_edit(table, false, window, cx),
+                    _ => {}
+                });
+            table.delegate_mut().editor = Some(CellEditor {
+                row,
+                col: source,
+                initial: text,
+                input,
+                _events: events,
+            });
+            cx.notify();
+        }),
+    }
+}
+
+/// Keep what was typed into the cell. With `refocus`, the grid takes the
+/// focus back, so the arrow keys move on from the cell.
+fn commit_edit(
+    table: &mut TableState<ResultRows>,
+    refocus: bool,
+    window: &mut Window,
+    cx: &mut Context<TableState<ResultRows>>,
+) {
+    let Some(editor) = table.delegate_mut().editor.take() else {
+        return;
+    };
+    let value = editor.input.read(cx).value();
+    let rows = table.delegate_mut();
+    if value.as_ref() != editor.initial {
+        rows.edits.set(
+            &rows.rows,
+            editor.row,
+            editor.col,
+            Cell::Text(value.as_ref().into()),
+        );
+        rows.edited(window, cx);
+    }
+    cx.notify();
+    if refocus {
+        cx.focus_self(window);
+    }
+}
+
+fn cancel_edit(
+    table: &mut TableState<ResultRows>,
+    window: &mut Window,
+    cx: &mut Context<TableState<ResultRows>>,
+) {
+    if table.delegate_mut().editor.take().is_some() {
+        cx.notify();
+        cx.focus_self(window);
+    }
+}
+
+/// Change the edits of `grid` and tell its owner.
+pub fn update_edits(
+    grid: &Grid,
+    window: &mut Window,
+    cx: &mut App,
+    change: impl FnOnce(&mut ResultRows),
+) {
+    grid.update(cx, |table, cx| {
+        let rows = table.delegate_mut();
+        rows.editor = None;
+        change(rows);
+        rows.edited(window, cx);
+        cx.notify();
+    });
+}
+
+/// Set the cell at `row`, `col` (counting shown columns) to `value`, or
+/// back to what it was with `None`.
+fn set_cell(
+    grid: &Grid,
+    row: usize,
+    col: usize,
+    value: Option<Cell>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    update_edits(grid, window, cx, |rows| {
+        let Some(source) = rows.source(col) else {
+            return;
+        };
+        match value {
+            Some(value) => rows.edits.set(&rows.rows, row, source, value),
+            None => rows.edits.revert(&rows.rows, row, source),
+        }
+    });
+}
+
+/// Add an empty row after the last, select its first cell, and scroll to
+/// it. Returns `false` when the grid cannot be edited.
+pub fn add_row(grid: &Grid, window: &mut Window, cx: &mut App) -> bool {
+    if !grid.read(cx).delegate().is_editable() {
+        return false;
+    }
+    let mut added = 0;
+    update_edits(grid, window, cx, |rows| {
+        added = rows.edits.add_row(rows.rows.len(), rows.columns.len());
+    });
+    grid.update(cx, |table, cx| {
+        table.scroll_to_row(added, cx);
+        table.set_selected_cell(added, 0, cx);
+        // So the arrow keys and Enter go on from the new row.
+        cx.focus_self(window);
+    });
+    true
+}
+
+/// The rows the selection is on: a selected row, or a selected cell's.
+pub fn selected_row(grid: &Grid, cx: &App) -> Option<usize> {
+    let table = grid.read(cx);
+    table
+        .selected_row()
+        .or_else(|| table.selected_cell().map(|(row, _)| row))
+}
+
+/// Mark `row` for deletion (an added row goes at once), or bring a marked
+/// one back.
+pub fn toggle_delete(grid: &Grid, row: usize, window: &mut Window, cx: &mut App) {
+    update_edits(grid, window, cx, |rows| {
+        if rows.row_state(row) == RowState::Deleted {
+            rows.edits.restore_row(row);
+        } else if row < rows.len() {
+            rows.edits.delete_rows(rows.rows.len(), [row]);
+        }
+    });
+}
+
+/// The whole value of a cell in a dialog to edit, for values on several
+/// lines or too long to type into a cell.
+pub fn edit_in_dialog(grid: &Grid, row: usize, col: usize, window: &mut Window, cx: &mut App) {
+    let (column, text) = {
+        let rows = grid.read(cx).delegate();
+        let Some(source) = rows.source(col) else {
+            return;
+        };
+        let text = match rows.shown(row, source) {
+            Some(Shown::Original(Cell::Text(text)) | Shown::Changed(Cell::Text(text))) => {
+                text.to_string()
+            }
+            Some(Shown::Original(Cell::Bytes(_)) | Shown::Changed(Cell::Bytes(_))) | None => {
+                return;
+            }
+            _ => String::new(),
+        };
+        (rows.columns[source].clone(), text)
+    };
+    let area = cx.new(|cx| TextareaState::new(window, cx));
+    area.update(cx, |area, cx| {
+        area.set_value(text, window, cx);
+        area.focus(window, cx);
+    });
+    let grid = grid.clone();
+    let title = format!("{} · {}", column.name, column.type_name);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let save = {
+            let (grid, area) = (grid.clone(), area.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let value = area.read(cx).value();
+                set_cell(
+                    &grid,
+                    row,
+                    col,
+                    Some(Cell::Text(value.as_ref().into())),
+                    window,
+                    cx,
+                );
+                window.close_dialog(cx);
+            }
+        };
+        dialog
+            .title(title.clone())
+            .w(px(640.))
+            .child(
+                Textarea::new(&area)
+                    .h(px(320.))
+                    .aria_label(SharedString::from(title.clone())),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("edit-cell-cancel")
+                            .outline()
+                            .label(t!("result_grid.cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("edit-cell-done")
+                            .primary()
+                            .label(t!("result_grid.done"))
+                            .on_click(save),
+                    ),
+            )
+    });
 }
 
 fn cell_menu(
@@ -438,6 +889,7 @@ fn cell_menu(
     row: usize,
     col: usize,
     menu: PopupMenu,
+    cx: &App,
 ) -> PopupMenu {
     let item = |label: SharedString, run: fn(&Grid, usize, usize, &mut Window, &mut App)| {
         let grid = grid.clone();
@@ -447,8 +899,40 @@ fn cell_menu(
             }
         })
     };
-    menu.item(item(t!("result_grid.view_cell").into(), show_cell))
-        .separator()
+    let Some(strong) = grid.upgrade() else {
+        return menu;
+    };
+    let rows = strong.read(cx).delegate();
+    let editable = rows.is_editable();
+    let state = rows.row_state(row);
+    let shown = rows.source(col).and_then(|source| rows.shown(row, source));
+    let binary = matches!(
+        shown,
+        Some(Shown::Original(Cell::Bytes(_)) | Shown::Changed(Cell::Bytes(_)))
+    );
+    let changed = matches!(shown, Some(Shown::Changed(_)));
+    let mut menu = menu.item(item(t!("result_grid.view_cell").into(), show_cell));
+    if editable && state != RowState::Deleted {
+        menu = menu
+            .item(item(t!("result_grid.edit_value").into(), edit_in_dialog).disabled(binary))
+            .item(item(
+                t!("result_grid.set_null").into(),
+                |grid, row, col, window, cx| set_cell(grid, row, col, Some(Cell::Null), window, cx),
+            ))
+            .when(state == RowState::Added, |menu| {
+                menu.item(item(
+                    t!("result_grid.set_default").into(),
+                    |grid, row, col, window, cx| set_cell(grid, row, col, None, window, cx),
+                ))
+            })
+            .when(changed && state == RowState::Loaded, |menu| {
+                menu.item(item(
+                    t!("result_grid.revert_value").into(),
+                    |grid, row, col, window, cx| set_cell(grid, row, col, None, window, cx),
+                ))
+            });
+    }
+    menu.separator()
         .item(item(
             t!("result_grid.copy_cell").into(),
             |grid, row, col, _, cx| {
@@ -471,6 +955,17 @@ fn cell_menu(
                 }
             },
         ))
+        .when(editable, |menu| {
+            let label = if state == RowState::Deleted {
+                t!("result_grid.restore_row")
+            } else {
+                t!("result_grid.delete_row")
+            };
+            menu.separator()
+                .item(item(label.into(), |grid, row, _, window, cx| {
+                    toggle_delete(grid, row, window, cx)
+                }))
+        })
 }
 
 /// A cell's whole value in a dialog, JSON indented.
@@ -541,7 +1036,12 @@ mod tests {
     #[test]
     fn previews_fit_one_line() {
         assert_eq!(preview(&Cell::Null).as_ref(), "NULL");
-        assert_eq!(preview(&Cell::Text("a\r\nb\tc".into())).as_ref(), "a⏎b c");
+        assert_eq!(preview(&Cell::Text("a\r\nb\tc".into())).as_ref(), "a↵b c");
+        let (text, marks) = super::preview_marked(&Cell::Text("↵\nx".into()));
+        // Only the break is marked, not the arrow that was in the value.
+        assert_eq!(text.as_ref(), "↵↵x");
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0], 3..6);
         let long = "x".repeat(300);
         let shown = preview(&Cell::Text(long.into()));
         assert_eq!(shown.chars().count(), 201);

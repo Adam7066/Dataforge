@@ -15,3 +15,27 @@ result_grid:
   close:
     en: Close
     zh-TW: 關閉
+  edit_value:
+    en: Edit Value…
+    zh-TW: 編輯內容…
+  set_null:
+    en: Set to NULL
+    zh-TW: 設為 NULL
+  set_default:
+    en: Set to Default
+    zh-TW: 設為預設值
+  revert_value:
+    en: Revert Value
+    zh-TW: 還原這格
+  delete_row:
+    en: Delete Row
+    zh-TW: 刪除這一列
+  restore_row:
+    en: Restore Row
+    zh-TW: 取消刪除這一列
+  cancel:
+    en: Cancel
+    zh-TW: 取消
+  done:
+    en: Done
+    zh-TW: 完成
