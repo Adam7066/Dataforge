@@ -24,6 +24,7 @@ pub use model::{
 };
 pub use plan::{ExplainMode, Plan, PlanNode, PlanWarning};
 pub use query::{Outcome, QueryEvent};
+pub use sqlite::create_database as create_sqlite_database;
 pub use ssh::host_aliases;
 
 use std::{future::Future, sync::Arc, time::Duration};

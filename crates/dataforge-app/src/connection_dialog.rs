@@ -4,7 +4,7 @@
 //! and saving. [`open`] puts it in a dialog whose footer calls those methods,
 //! so a failed save keeps the dialog open with the user's input intact.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dataforge_core::{
     ConnectionColor, ConnectionConfig, ConnectionId, DbKind, FolderId, PasswordMode, SslFiles,
@@ -381,6 +381,13 @@ impl ListDelegate for AliasList {
     }
 }
 
+/// Where the save dialog for a new database opens when the form has no file.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 /// A path typed or picked, or `None` when the field is empty.
 fn non_empty_path(value: SharedString) -> Option<PathBuf> {
     non_empty(value).map(PathBuf::from)
@@ -617,26 +624,79 @@ impl ConnectionForm {
             let Some(path) = picked.await else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| {
-                // An unnamed connection takes the file's name, e.g. `app` for
-                // `app.db`.
-                if this.name.read(cx).value().trim().is_empty()
-                    && let Some(stem) = path.file_stem()
-                {
-                    let stem = stem.to_string_lossy().into_owned();
-                    this.name
-                        .update(cx, |name, cx| name.set_value(stem, window, cx));
+            this.update_in(cx, |this, window, cx| this.use_file(&path, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Name a new database file with the system's save dialog and create it
+    /// there, empty.
+    fn create_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = non_empty_path(self.file.read(cx).value());
+        let directory = current
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|dir| dir.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = non_empty(self.name.read(cx).value()).unwrap_or_else(|| "database".to_owned());
+        // A name can hold characters no file name may.
+        let name: String = name
+            .chars()
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':') {
+                    '-'
+                } else {
+                    c
                 }
-                let path = path.to_string_lossy().into_owned();
-                this.file
-                    .update(cx, |file, cx| file.set_value(path, window, cx));
-                this.errors.file = None;
-                this.test = TestStatus::Idle;
-                cx.notify();
+            })
+            .collect();
+        let picked = cx.prompt_for_new_path(&directory, Some(&format!("{name}.db")));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    tracing::warn!("opening the save dialog: {err}");
+                    return;
+                }
+            };
+            let created = {
+                let path = path.clone();
+                cx.background_spawn(async move { dataforge_driver::create_sqlite_database(&path) })
+                    .await
+            };
+            this.update_in(cx, |this, window, cx| match created {
+                Ok(()) => this.use_file(&path, window, cx),
+                Err(err) => {
+                    this.test = TestStatus::Failed(err.to_string().into());
+                    cx.notify();
+                }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Put a picked or created database file in the form.
+    fn use_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // An unnamed connection takes the file's name, e.g. `app` for
+        // `app.db`.
+        if self.name.read(cx).value().trim().is_empty()
+            && let Some(stem) = path.file_stem()
+        {
+            let stem = stem.to_string_lossy().into_owned();
+            self.name
+                .update(cx, |name, cx| name.set_value(stem, window, cx));
+        }
+        let path = path.to_string_lossy().into_owned();
+        self.file
+            .update(cx, |file, cx| file.set_value(path, window, cx));
+        self.errors.file = None;
+        self.test = TestStatus::Idle;
+        cx.notify();
     }
 
     /// Pick a certificate or key file into `field`.
@@ -1021,6 +1081,15 @@ impl ConnectionForm {
                                         .label("瀏覽…")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.browse(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("create-file")
+                                        .outline()
+                                        .label("建立…")
+                                        .tooltip("在選定的位置建立新的空白資料庫")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create_file(window, cx)
                                         })),
                                 ),
                         ),

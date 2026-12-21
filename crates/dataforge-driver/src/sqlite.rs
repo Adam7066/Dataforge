@@ -82,6 +82,44 @@ impl Drop for InterruptOnDrop {
     }
 }
 
+/// Create an empty database at `path` for a new connection. A file already
+/// there is never replaced: if it is a database it is used as it is, so a
+/// "Replace" answered in the save dialog cannot erase data.
+pub fn create_database(path: &Path) -> Result<(), DriverError> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return open(path, true).map(drop).map_err(|_| {
+                DriverError::Sqlite(format!(
+                    "{} 已存在且不是 SQLite 資料庫，請換一個檔名",
+                    path.display()
+                ))
+            });
+        }
+        Err(err) => {
+            return Err(DriverError::Sqlite(format!(
+                "無法建立 {}：{err}",
+                path.display()
+            )));
+        }
+    }
+    // Write the header, so the file reads as a database everywhere and not
+    // only as SQLite's empty file.
+    let written =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).and_then(|conn| {
+            conn.execute_batch("CREATE TABLE dataforge_new (x); DROP TABLE dataforge_new; VACUUM;")
+        });
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 /// Open the existing file at `path`; SQLite would otherwise create an empty
 /// database wherever a path is mistyped.
 fn open(path: &Path, read_only: bool) -> Result<Connection, DriverError> {
@@ -681,6 +719,45 @@ fn structure(conn: &Connection, table: &TableRef) -> Result<TableStructure, Driv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_database_is_empty_and_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.db");
+        create_database(&path).unwrap();
+        let conn = open(&path, false).unwrap();
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+        let header = std::fs::read(&path).unwrap();
+        assert!(header.starts_with(b"SQLite format 3\0"));
+    }
+
+    #[test]
+    fn an_existing_file_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE kept (x); INSERT INTO kept VALUES (1);")
+            .unwrap();
+        create_database(&path).unwrap();
+        let rows: i64 = open(&path, true)
+            .unwrap()
+            .query_row("SELECT count(*) FROM kept", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "not a database, and long enough to have no header").unwrap();
+        let err = create_database(&notes).unwrap_err().to_string();
+        assert!(err.contains("不是 SQLite 資料庫"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&notes).unwrap(),
+            "not a database, and long enough to have no header"
+        );
+    }
 
     #[test]
     fn declared_types_follow_sqlite_affinity() {
