@@ -1,16 +1,20 @@
-# Dataforge
+<p align="center">
+  <img src="packaging/icons/dataforge.svg" alt="Dataforge logo" width="128">
+</p>
+
+<h1 align="center">Dataforge</h1>
 
 輕量、快速的原生資料庫管理工具，支援 macOS、Windows 與 Linux。以 Rust 和 [GPUI Kit](https://gpui-kit.com/) 開發。
 
 支援 **MySQL 5.7+**、**MariaDB 10.6+**、**PostgreSQL 12+**、**SQLite**。
 
-![Dataforge 主畫面：左欄連線與物件樹、中間資料表內容、右欄 DDL](.github/screenshot.png)
+![Dataforge 主畫面](.github/screenshot.png)
 
 ## 功能
 
 - 管理多組連線，可分組、加顏色標籤；密碼存在系統鑰匙圈
-- 樹狀瀏覽資料庫與資料表，分頁檢視資料
-- SQL 編輯器有語法高亮，查詢結果邊收邊顯示，大量資料也不卡
+- 樹狀瀏覽資料庫與資料表，分頁檢視資料，可篩選、排序與挑選顯示的欄位
+- SQL 編輯器有語法高亮與自動完成（關鍵字、資料表、欄位），查詢結果邊收邊顯示，大量資料也不卡
 - 唯讀連線，以及危險語句（例如：沒有 WHERE 的 UPDATE / DELETE、DROP）執行前確認，避免誤改正式環境
 - 儲存常用查詢、保留查詢歷史，快速搜尋資料表與查詢
 

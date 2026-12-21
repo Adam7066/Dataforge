@@ -29,6 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::catalog::{Catalog, Fetch};
+use crate::completion;
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
 use crate::runtime;
 
@@ -142,6 +143,27 @@ impl TableView {
         };
         let filter = editor("例如 id > 100 AND status = 'paid'", window, cx);
         let order = editor("例如 created_at DESC, id", window, cx);
+        // Both complete this table's columns, with no FROM to name it.
+        for editor in [&filter, &order] {
+            let catalog_for_target = catalog.clone();
+            let table = table.clone();
+            completion::attach(
+                editor,
+                catalog.clone(),
+                move |cx| {
+                    let kind = catalog_for_target.read(cx).session(connection)?.kind();
+                    Some(completion::Target {
+                        connection,
+                        kind,
+                        database: Some(table.database.clone().into()),
+                        schema: table.schema.clone().map(Into::into),
+                        tables: vec![table.clone()],
+                        expression: true,
+                    })
+                },
+                cx,
+            );
+        }
         let column_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("搜尋欄位")

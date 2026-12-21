@@ -34,6 +34,7 @@ use gpui_kit::*;
 use tokio::sync::mpsc;
 
 use crate::catalog::{Catalog, Children, Load, NodeKey};
+use crate::completion;
 use crate::connections::Connections;
 use crate::history::History;
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
@@ -213,6 +214,13 @@ impl QueryView {
                 cx.notify();
             }
         });
+        let view = cx.entity().downgrade();
+        completion::attach(
+            &editor,
+            catalog.clone(),
+            move |cx| view.upgrade()?.read(cx).completion_target(cx),
+            cx,
+        );
         let split = cx.new(|_| ResizableState::default());
         // A closed or edited connection takes its sessions with it; the
         // tab's own connection goes too.
@@ -403,6 +411,20 @@ impl QueryView {
 
     fn config(&self, cx: &App) -> Option<ConnectionConfig> {
         self.connections.read(cx).get(self.connection?).cloned()
+    }
+
+    /// What the editor completes names against: the tab's connection and
+    /// database.
+    fn completion_target(&self, cx: &App) -> Option<completion::Target> {
+        let config = self.config(cx)?;
+        Some(completion::Target {
+            connection: config.id,
+            kind: config.kind,
+            database: self.database.clone(),
+            schema: None,
+            tables: Vec::new(),
+            expression: false,
+        })
     }
 
     /// The database a connection opens on when none is picked.

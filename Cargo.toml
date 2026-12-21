@@ -31,4 +31,6 @@ tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls"] }
 tempfile = "3"
+# The editor's completion types; the version gpui-kit uses.
+lsp-types = { version = "0.97", features = ["proposed"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

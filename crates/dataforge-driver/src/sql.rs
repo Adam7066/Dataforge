@@ -555,9 +555,459 @@ pub fn is_read_only(sql: &str, kind: DbKind) -> bool {
     !(first == "SET" && words.iter().any(|w| w.contains("READ_ONLY")))
 }
 
+/// Words that never name a table, column, or alias, and so need quoting
+/// when they are used as one.
+pub const RESERVED: &[&str] = &[
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "BETWEEN",
+    "BY",
+    "CASE",
+    "CHECK",
+    "COLUMN",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "END",
+    "EXCEPT",
+    "EXISTS",
+    "FALSE",
+    "FETCH",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IN",
+    "INDEX",
+    "INNER",
+    "INSERT",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "JOIN",
+    "KEY",
+    "LATERAL",
+    "LEFT",
+    "LIKE",
+    "ILIKE",
+    "LIMIT",
+    "NATURAL",
+    "NOT",
+    "NULL",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "PRIMARY",
+    "REFERENCES",
+    "RETURNING",
+    "RIGHT",
+    "SELECT",
+    "SET",
+    "STRAIGHT_JOIN",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRUE",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VALUES",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+];
+
+/// Whether `word` is one of [`RESERVED`].
+pub fn is_reserved(word: &str) -> bool {
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(word))
+}
+
+/// What the text at a cursor asks to be completed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionSite {
+    /// The part of a name already typed before the cursor; a choice
+    /// replaces it.
+    pub word: Range<usize>,
+    /// The names before the dots in `a.b.<word>`, unquoted.
+    pub qualifier: Vec<String>,
+    /// What fits here when there is no qualifier.
+    pub wants: Wants,
+    /// The tables the statement names, so their columns and aliases are
+    /// known.
+    pub tables: Vec<TableMention>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wants {
+    /// A table, e.g. after `FROM` or `JOIN`.
+    Table,
+    /// A keyword, e.g. after a name, where an alias or the next clause goes.
+    Keyword,
+    /// A column, a table, a keyword, or a function.
+    Any,
+}
+
+/// A table named in a statement, e.g. `public.users u`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableMention {
+    /// The names before the table's own, unquoted: its schema or database.
+    pub qualifier: Vec<String>,
+    pub name: String,
+    pub alias: Option<String>,
+}
+
+/// Words after which a table name goes.
+const BEFORE_TABLE: &[&str] = &["FROM", "JOIN", "UPDATE", "INTO", "TABLE", "DESCRIBE"];
+
+/// Words that start a clause, to tell what a `,` continues.
+const CLAUSES: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "ON",
+    "SET",
+    "BY",
+    "HAVING",
+    "LIMIT",
+    "VALUES",
+    "INTO",
+    "UPDATE",
+    "USING",
+    "RETURNING",
+];
+
+/// Stands in for the word at the cursor, so lexing tells whether the cursor
+/// is in code rather than in a string or a comment.
+const PROBE: &str = "__dataforge_probe__";
+
+/// What to complete at byte `cursor` of `sql`, or `None` inside a string,
+/// a comment, or a number.
+pub fn completion_site(sql: &str, kind: DbKind, cursor: usize) -> Option<CompletionSite> {
+    let mut cursor = cursor.min(sql.len());
+    while !sql.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    let bytes = sql.as_bytes();
+    let mut start = cursor;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+        || start > 0 && bytes[start - 1] >= 0x80
+    {
+        start -= 1;
+    }
+    while !sql.is_char_boundary(start) {
+        start += 1;
+    }
+    if bytes.get(start).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+
+    let probe = format!("{} {PROBE}", &sql[..start]);
+    let tokens = lex(&probe, kind);
+    let last = tokens.last()?;
+    if last.kind != Kind::Word || &probe[last.range.clone()] != PROBE {
+        return None;
+    }
+    let statement = statements(&probe, &tokens, true).pop()?;
+    let before: Vec<&Token> = tokens[..tokens.len() - 1]
+        .iter()
+        .filter(|t| t.range.start >= statement.start && t.kind != Kind::BlankLine)
+        .collect();
+
+    // `a.b.` before the word.
+    let mut qualifier = Vec::new();
+    let mut rest = before.as_slice();
+    while let [head @ .., name, dot] = rest
+        && &probe[dot.range.clone()] == "."
+    {
+        qualifier.push(identifier(&probe, name)?);
+        rest = head;
+    }
+    if let [.., dot] = rest
+        && &probe[dot.range.clone()] == "."
+    {
+        return None;
+    }
+    qualifier.reverse();
+
+    let wants = match rest {
+        [.., prev] if word_is(&probe, prev, BEFORE_TABLE) => Wants::Table,
+        [head @ .., prev] if &probe[prev.range.clone()] == "," => match last_clause(&probe, head) {
+            Some("FROM") => Wants::Table,
+            _ => Wants::Any,
+        },
+        [.., prev] if ends_a_term(&probe, prev) => Wants::Keyword,
+        _ => Wants::Any,
+    };
+
+    // Offsets in `probe` match `sql` up to the word; a statement that starts
+    // at the probe starts at the word in `sql`.
+    let statement_start = statement.start.min(start);
+    let full = statements(sql, &lex(sql, kind), true)
+        .into_iter()
+        .find(|range| range.start == statement_start)
+        .map_or(cursor, |range| range.end.max(cursor));
+    let text = &sql[statement_start..full];
+    Some(CompletionSite {
+        word: start..cursor,
+        qualifier,
+        wants,
+        tables: mentions(text, &lex_statement(text, kind)),
+    })
+}
+
+fn word_is(sql: &str, token: &Token, words: &[&str]) -> bool {
+    word(sql, token).is_some_and(|w| words.iter().any(|k| k.eq_ignore_ascii_case(w)))
+}
+
+/// Whether `token` ends a value or a name, so what follows is a keyword
+/// (`AS`, `FROM`, `WHERE`, …) or an operator rather than another name.
+fn ends_a_term(sql: &str, token: &Token) -> bool {
+    let text = &sql[token.range.clone()];
+    match token.kind {
+        Kind::Word => !is_reserved(text) && !CLAUSES.iter().any(|c| c.eq_ignore_ascii_case(text)),
+        Kind::Close => true,
+        Kind::Other => text.starts_with(['\'', '"', '`', '[']),
+        _ => false,
+    }
+}
+
+/// The last clause keyword outside parentheses in `tokens`.
+fn last_clause(sql: &str, tokens: &[&Token]) -> Option<&'static str> {
+    let mut depth = 0usize;
+    for token in tokens.iter().rev() {
+        match token.kind {
+            Kind::Close => depth += 1,
+            Kind::Open if depth == 0 => return None,
+            Kind::Open => depth -= 1,
+            Kind::Word if depth == 0 => {
+                if let Some(clause) = CLAUSES
+                    .iter()
+                    .find(|c| c.eq_ignore_ascii_case(&sql[token.range.clone()]))
+                {
+                    return Some(clause);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `token` as a name, unquoted, if it is one.
+fn identifier(sql: &str, token: &Token) -> Option<String> {
+    let text = &sql[token.range.clone()];
+    match token.kind {
+        // A number, not a name.
+        Kind::Word if text.starts_with(|c: char| c.is_ascii_digit()) => None,
+        Kind::Word => Some(text.to_owned()),
+        Kind::Other => {
+            let (open, close) = match text.as_bytes().first()? {
+                b'"' => ('"', '"'),
+                b'`' => ('`', '`'),
+                b'[' => ('[', ']'),
+                _ => return None,
+            };
+            let inner = text.strip_prefix(open)?.strip_suffix(close)?;
+            Some(if open == '[' {
+                inner.to_owned()
+            } else {
+                inner.replace(&format!("{close}{close}"), &close.to_string())
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The tables `tokens` name after `FROM`, `JOIN`, `UPDATE`, `INTO`, and
+/// `TABLE`, with their aliases.
+fn mentions(sql: &str, tokens: &[Token]) -> Vec<TableMention> {
+    let tokens: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| t.kind != Kind::BlankLine)
+        .collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i];
+        i += 1;
+        if !word_is(sql, token, BEFORE_TABLE) {
+            continue;
+        }
+        let list = word_is(sql, token, &["FROM"]);
+        loop {
+            if let Some(mention) = table_at(sql, &tokens, &mut i) {
+                found.push(mention);
+            }
+            if list && tokens.get(i).is_some_and(|t| &sql[t.range.clone()] == ",") {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+    }
+    found
+}
+
+/// The table named at `tokens[*i]`, moving `*i` past it and its alias.
+fn table_at(sql: &str, tokens: &[&Token], i: &mut usize) -> Option<TableMention> {
+    while tokens
+        .get(*i)
+        .is_some_and(|t| word_is(sql, t, &["ONLY", "LATERAL", "IGNORE"]))
+    {
+        *i += 1;
+    }
+    let mut parts = Vec::new();
+    loop {
+        let token = tokens.get(*i)?;
+        if token.kind == Kind::Word && is_reserved(&sql[token.range.clone()]) {
+            break;
+        }
+        parts.push(identifier(sql, token)?);
+        *i += 1;
+        match tokens.get(*i) {
+            Some(dot) if &sql[dot.range.clone()] == "." => *i += 1,
+            _ => break,
+        }
+    }
+    let name = parts.pop()?;
+    if tokens.get(*i).is_some_and(|t| word_is(sql, t, &["AS"])) {
+        *i += 1;
+    }
+    let alias = tokens.get(*i).and_then(|t| {
+        let reserved = t.kind == Kind::Word && is_reserved(&sql[t.range.clone()]);
+        (!reserved).then(|| identifier(sql, t)).flatten()
+    });
+    if alias.is_some() {
+        *i += 1;
+    }
+    Some(TableMention {
+        qualifier: parts,
+        name,
+        alias,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn site(sql: &str, kind: DbKind) -> Option<CompletionSite> {
+        let cursor = sql.find('|').expect("a cursor");
+        let sql = sql.replacen('|', "", 1);
+        completion_site(&sql, kind, cursor)
+    }
+
+    fn mention(qualifier: &[&str], name: &str, alias: Option<&str>) -> TableMention {
+        TableMention {
+            qualifier: qualifier.iter().map(|q| q.to_string()).collect(),
+            name: name.into(),
+            alias: alias.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn completion_knows_what_goes_at_the_cursor() {
+        let pg = DbKind::Postgres;
+        let at = site("SELECT na| FROM users", pg).unwrap();
+        assert_eq!((at.word, at.wants), (7..9, Wants::Any));
+        assert_eq!(at.tables, [mention(&[], "users", None)]);
+
+        assert_eq!(site("SELECT * FROM |", pg).unwrap().wants, Wants::Table);
+        assert_eq!(site("SELECT * FROM a, b|", pg).unwrap().wants, Wants::Table);
+        assert_eq!(site("SELECT a, b|", pg).unwrap().wants, Wants::Any);
+        assert_eq!(
+            site("SELECT * FROM t JOIN |", pg).unwrap().wants,
+            Wants::Table
+        );
+        assert_eq!(
+            site("SELECT * FROM users u|", pg).unwrap().wants,
+            Wants::Keyword
+        );
+        assert_eq!(site("SELECT id |", pg).unwrap().wants, Wants::Keyword);
+        assert_eq!(
+            site("SELECT * FROM t WHERE |", pg).unwrap().wants,
+            Wants::Any
+        );
+        assert_eq!(
+            site("SELECT * FROM t WHERE x IN (SELECT a, |", pg)
+                .unwrap()
+                .wants,
+            Wants::Any
+        );
+
+        // In a string, a comment, or a number there is nothing to complete.
+        assert_eq!(site("SELECT 'abc|", pg), None);
+        assert_eq!(site("SELECT 1 -- abc|", pg), None);
+        assert_eq!(site("SELECT /* a|", pg), None);
+        assert_eq!(site("SELECT 12|", pg), None);
+        assert_eq!(site("SELECT 1.|", pg), None);
+        assert!(site("SELECT 1 -- x\n, a|", pg).is_some());
+    }
+
+    #[test]
+    fn completion_reads_qualifiers_and_aliases() {
+        let pg = DbKind::Postgres;
+        let sql =
+            "SELECT u.em| FROM public.users AS u JOIN \"Order Items\" oi ON oi.user_id = u.id";
+        let at = site(sql, pg).unwrap();
+        assert_eq!(at.qualifier, ["u"]);
+        assert_eq!(
+            at.tables,
+            [
+                mention(&["public"], "users", Some("u")),
+                mention(&[], "Order Items", Some("oi")),
+            ]
+        );
+        assert_eq!(
+            site("SELECT * FROM public.|", pg).unwrap().qualifier,
+            ["public"]
+        );
+        let my = site("SELECT `my db`.t.| FROM `my db`.t", DbKind::MySql).unwrap();
+        assert_eq!(my.qualifier, ["my db", "t"]);
+        assert_eq!(my.word, 17..17);
+        let lite = site("SELECT [a b].| FROM [a b]", DbKind::Sqlite).unwrap();
+        assert_eq!(lite.qualifier, ["a b"]);
+        assert_eq!(lite.tables, [mention(&[], "a b", None)]);
+    }
+
+    #[test]
+    fn completion_looks_only_at_the_statement_under_the_cursor() {
+        let pg = DbKind::Postgres;
+        let sql = "SELECT * FROM a;\nSELECT | FROM b WHERE x;\nSELECT * FROM c";
+        let at = site(sql, pg).unwrap();
+        assert_eq!(at.tables, [mention(&[], "b", None)]);
+        let updated = site("UPDATE users SET n| = 1", pg).unwrap();
+        assert_eq!(updated.tables, [mention(&[], "users", None)]);
+        let inserted = site("INSERT INTO t (a, |) VALUES (1, 2)", pg).unwrap();
+        assert_eq!(inserted.tables, [mention(&[], "t", None)]);
+        // A statement that starts with a word of several bytes.
+        for sql in ["中|", "é|", "SELECT 1;\n中文|", "SELECT 1;\n中文| FROM t"] {
+            let at = site(sql, pg).unwrap();
+            assert_eq!(at.word.start, sql.find(|c: char| !c.is_ascii()).unwrap());
+        }
+        let new = site("SELECT 1;\n|", pg).unwrap();
+        assert!(new.tables.is_empty());
+        assert_eq!(new.wants, Wants::Any);
+    }
 
     fn texts(sql: &str, kind: DbKind) -> Vec<&str> {
         split(sql, kind).into_iter().map(|r| &sql[r]).collect()

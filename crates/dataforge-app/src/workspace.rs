@@ -123,6 +123,7 @@ pub fn init(cx: &mut App) {
     ]);
     crate::query_view::init(cx);
     crate::table_view::init(cx);
+    crate::completion::init(cx);
     install_themes(cx);
 }
 

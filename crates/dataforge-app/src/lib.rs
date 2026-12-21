@@ -18,6 +18,7 @@ macro_rules! shortcut {
 pub mod app_menu;
 pub mod assets;
 mod catalog;
+mod completion;
 mod connection_dialog;
 pub mod connections;
 mod history;
