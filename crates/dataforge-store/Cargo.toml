@@ -13,6 +13,7 @@ directories.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+rust-i18n.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -12,6 +12,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::connections::Connections;
 use crate::result_grid::group_digits;
@@ -84,7 +85,8 @@ impl HistoryPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜尋 SQL"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("history.search_placeholder")));
         let typed = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.reload(cx);
@@ -150,7 +152,11 @@ impl HistoryPanel {
         meta.push(ago(now - entry.executed_at));
         meta.push(format!("{} ms", group_digits(entry.elapsed_ms)));
         if let Some(rows) = entry.rows {
-            meta.push(format!("{} 列", group_digits(rows)));
+            meta.push(if rows == 1 {
+                t!("history.rows_one").into_owned()
+            } else {
+                t!("history.rows", count = group_digits(rows)).into_owned()
+            });
         }
         let sql: String = entry
             .sql
@@ -197,14 +203,18 @@ impl HistoryPanel {
     }
 }
 
-/// "剛剛", "5 分鐘前", "3 小時前", "2 天前".
+/// "Just now", "5 minutes ago", "3 hours ago", "2 days ago".
 fn ago(seconds: i64) -> String {
-    match seconds {
-        ..60 => "剛剛".into(),
-        60..3600 => format!("{} 分鐘前", seconds / 60),
-        3600..86400 => format!("{} 小時前", seconds / 3600),
-        _ => format!("{} 天前", seconds / 86400),
-    }
+    let text = match seconds {
+        ..60 => t!("history.just_now"),
+        60..120 => t!("history.minute_ago"),
+        120..3600 => t!("history.minutes_ago", count = seconds / 60),
+        3600..7200 => t!("history.hour_ago"),
+        7200..86400 => t!("history.hours_ago", count = seconds / 3600),
+        86400..172_800 => t!("history.day_ago"),
+        _ => t!("history.days_ago", count = seconds / 86400),
+    };
+    text.into_owned()
 }
 
 impl Render for HistoryPanel {
@@ -224,7 +234,7 @@ impl Render for HistoryPanel {
                 .p_3()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("沒有紀錄")
+                .child(SharedString::from(t!("history.empty")))
                 .into_any_element()
         } else {
             let rows: Vec<_> = self
@@ -258,9 +268,12 @@ mod tests {
 
     #[test]
     fn ages_read_naturally() {
-        assert_eq!(ago(5), "剛剛");
-        assert_eq!(ago(300), "5 分鐘前");
-        assert_eq!(ago(7200), "2 小時前");
-        assert_eq!(ago(200_000), "2 天前");
+        assert_eq!(ago(5), "Just now");
+        assert_eq!(ago(60), "1 minute ago");
+        assert_eq!(ago(300), "5 minutes ago");
+        assert_eq!(ago(3600), "1 hour ago");
+        assert_eq!(ago(7200), "2 hours ago");
+        assert_eq!(ago(90_000), "1 day ago");
+        assert_eq!(ago(200_000), "2 days ago");
     }
 }

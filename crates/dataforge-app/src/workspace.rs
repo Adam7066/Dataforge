@@ -23,6 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -282,7 +283,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             quitting: false,
             next_query: 1,
-            io_status: "I/O 啟動中…".into(),
+            io_status: t!("workspace.io_starting").into(),
             _subscriptions: vec![navigation, resized, appearance],
         };
         this.check_io_runtime(cx);
@@ -314,8 +315,8 @@ impl Workspace {
         let job = runtime::spawn(async { tokio::task::yield_now().await });
         cx.spawn(async move |this, cx| {
             let status: SharedString = match job.await {
-                Ok(()) => "I/O 就緒".into(),
-                Err(err) => format!("I/O 執行緒錯誤：{err}").into(),
+                Ok(()) => t!("workspace.io_ready").into(),
+                Err(err) => t!("workspace.io_error", error = err).into(),
             };
             this.update(cx, |this, cx| {
                 this.io_status = status;
@@ -413,7 +414,7 @@ impl Workspace {
         database: Option<SharedString>,
         sql: String,
     ) -> QuerySeed {
-        let title = format!("查詢 {}", self.next_query);
+        let title = t!("workspace.query_title", number = self.next_query).into_owned();
         self.next_query += 1;
         QuerySeed {
             title,
@@ -449,7 +450,7 @@ impl Workspace {
         let saved_queries = self.saved_queries.clone();
         let initial = query.name.clone();
         saved_queries::ask_name(
-            "重新命名查詢",
+            t!("workspace.rename_query"),
             initial,
             window,
             cx,
@@ -459,7 +460,7 @@ impl Workspace {
                     ..query.clone()
                 };
                 let task = saved_queries.update(cx, |queries, cx| queries.save(renamed, cx));
-                notify_failure(task, "無法重新命名查詢", window, cx);
+                notify_failure(task, t!("workspace.rename_query_failed"), window, cx);
             },
         );
     }
@@ -473,7 +474,7 @@ impl Workspace {
         let existing = saved_queries.read(cx).folders(query.connection);
         let initial = query.folder.clone().unwrap_or_default();
         saved_queries::ask_folder(
-            "移到資料夾",
+            t!("workspace.move_to_folder"),
             initial,
             &existing,
             window,
@@ -484,7 +485,7 @@ impl Workspace {
                     ..query.clone()
                 };
                 let task = saved_queries.update(cx, |queries, cx| queries.save(moved, cx));
-                notify_failure(task, "無法移動查詢", window, cx);
+                notify_failure(task, t!("workspace.move_query_failed"), window, cx);
             },
         );
     }
@@ -511,7 +512,7 @@ impl Workspace {
             .filter(|folder| *folder != name)
             .collect();
         saved_queries::ask_folder(
-            "重新命名資料夾",
+            t!("workspace.rename_folder"),
             name,
             &existing,
             window,
@@ -526,7 +527,7 @@ impl Workspace {
                     })
                     .collect();
                 let task = saved_queries.update(cx, |queries, cx| queries.save_all(moved, cx));
-                notify_failure(task, "無法重新命名資料夾", window, cx);
+                notify_failure(task, t!("workspace.rename_folder_failed"), window, cx);
             },
         );
     }
@@ -539,15 +540,15 @@ impl Workspace {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let saved_queries = saved_queries.clone();
             alert
-                .title(format!("刪除查詢「{name}」？"))
-                .description("已開啟的分頁會保留內容，但不再連結到這個查詢。")
+                .title(t!("workspace.delete_query.title", name = name))
+                .description(t!("workspace.delete_query.description"))
                 .confirm()
-                .ok_text("刪除")
-                .cancel_text("取消")
+                .ok_text(t!("workspace.delete"))
+                .cancel_text(t!("workspace.cancel"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     let task = saved_queries.update(cx, |queries, cx| queries.delete(id, cx));
-                    notify_failure(task, "無法刪除查詢", window, cx);
+                    notify_failure(task, t!("workspace.delete_query.failed"), window, cx);
                     true
                 })
         });
@@ -730,12 +731,12 @@ impl Workspace {
             };
             let (title, body) = match names.as_slice() {
                 [name] => (
-                    format!("要儲存「{name}」的變更嗎？"),
-                    "不儲存的話，變更會遺失。",
+                    t!("workspace.unsaved.title_one", name = name),
+                    t!("workspace.unsaved.body_one"),
                 ),
                 _ => (
-                    "要儲存查詢的變更嗎？".to_string(),
-                    "不儲存的話，下列查詢的變更會遺失：",
+                    t!("workspace.unsaved.title_many"),
+                    t!("workspace.unsaved.body_many"),
                 ),
             };
             dialog
@@ -760,20 +761,20 @@ impl Workspace {
                         .child(
                             Button::new("unsaved-discard")
                                 .ghost()
-                                .label("不儲存")
+                                .label(t!("workspace.unsaved.discard"))
                                 .on_click(discard),
                         )
                         .child(div().flex_1())
                         .child(
                             Button::new("unsaved-cancel")
                                 .outline()
-                                .label("取消")
+                                .label(t!("workspace.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("unsaved-save")
                                 .primary()
-                                .label("儲存")
+                                .label(t!("workspace.save"))
                                 .track_focus(&focus)
                                 .on_click(move |event, window, cx| {
                                     if save_click(event, window, cx) {
@@ -921,7 +922,10 @@ impl Workspace {
         self._subscriptions.push(open);
         let search = panel.read(cx).search_input().read(cx).focus_handle(cx);
         window.open_sheet(cx, move |sheet, _, _| {
-            sheet.title("查詢歷史").size(px(440.)).child(panel.clone())
+            sheet
+                .title(t!("workspace.history_title"))
+                .size(px(440.))
+                .child(panel.clone())
         });
         search.focus(window, cx);
     }
@@ -1078,7 +1082,8 @@ impl Workspace {
         let Some(original) = self.connections.read(cx).get(id).cloned() else {
             return;
         };
-        let copy = original.duplicate(format!("{} 副本", original.name));
+        let copy =
+            original.duplicate(t!("workspace.connection_copy", name = original.name).into_owned());
         connection_dialog::open_copy(self.connections.clone(), copy, id, window, cx);
     }
 
@@ -1090,11 +1095,11 @@ impl Workspace {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let connections = connections.clone();
             alert
-                .title(format!("刪除連線「{name}」？"))
-                .description("連線設定和儲存的密碼都會一併移除。")
+                .title(t!("workspace.delete_connection.title", name = name))
+                .description(t!("workspace.delete_connection.description"))
                 .confirm()
-                .ok_text("刪除")
-                .cancel_text("取消")
+                .ok_text(t!("workspace.delete"))
+                .cancel_text(t!("workspace.cancel"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     let task = connections.update(cx, |connections, cx| connections.delete(id, cx));
@@ -1104,7 +1109,8 @@ impl Workspace {
                             window_handle
                                 .update(cx, |_, window, cx| {
                                     window.push_notification(
-                                        Notification::error(err).title("無法刪除連線"),
+                                        Notification::error(err)
+                                            .title(t!("workspace.delete_connection.failed")),
                                         cx,
                                     )
                                 })
@@ -1164,8 +1170,12 @@ impl Workspace {
                         Button::new("new-connection")
                             .ghost()
                             .icon(IconName::Plus)
-                            .label("新增連線")
-                            .tooltip_with_action("新增連線", &NewConnection, Some(CONTEXT))
+                            .label(t!("workspace.toolbar.new_connection"))
+                            .tooltip_with_action(
+                                t!("workspace.toolbar.new_connection"),
+                                &NewConnection,
+                                Some(CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_connection(&NewConnection, window, cx)
                             })),
@@ -1174,8 +1184,12 @@ impl Workspace {
                         Button::new("new-query")
                             .ghost()
                             .icon(IconName::SquarePen)
-                            .label("新查詢")
-                            .tooltip_with_action("新查詢", &NewQuery, Some(CONTEXT))
+                            .label(t!("workspace.toolbar.new_query"))
+                            .tooltip_with_action(
+                                t!("workspace.toolbar.new_query"),
+                                &NewQuery,
+                                Some(CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_query(&NewQuery, window, cx)
                             })),
@@ -1184,8 +1198,12 @@ impl Workspace {
                         Button::new("show-history")
                             .ghost()
                             .icon(IconName::Clock)
-                            .label("歷史")
-                            .tooltip_with_action("查詢歷史", &ShowHistory, Some(CONTEXT))
+                            .label(t!("workspace.toolbar.history"))
+                            .tooltip_with_action(
+                                t!("workspace.history_title"),
+                                &ShowHistory,
+                                Some(CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_history(&ShowHistory, window, cx)
                             })),
@@ -1196,7 +1214,11 @@ impl Workspace {
                             .ghost()
                             .icon(IconName::PanelLeft)
                             .selected(self.navigator_visible)
-                            .tooltip_with_action("切換左欄", &ToggleNavigator, Some(CONTEXT))
+                            .tooltip_with_action(
+                                t!("workspace.toolbar.toggle_navigator"),
+                                &ToggleNavigator,
+                                Some(CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_navigator(&ToggleNavigator, window, cx)
                             })),
@@ -1206,7 +1228,11 @@ impl Workspace {
                             .ghost()
                             .icon(IconName::PanelRight)
                             .selected(self.inspector_visible)
-                            .tooltip_with_action("切換右欄", &ToggleInspector, Some(CONTEXT))
+                            .tooltip_with_action(
+                                t!("workspace.toolbar.toggle_inspector"),
+                                &ToggleInspector,
+                                Some(CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_inspector(&ToggleInspector, window, cx)
                             })),
@@ -1215,7 +1241,11 @@ impl Workspace {
                         Button::new("show-settings")
                             .ghost()
                             .icon(IconName::Settings)
-                            .tooltip_with_action("設定", &ShowSettings, Some(CONTEXT))
+                            .tooltip_with_action(
+                                t!("workspace.toolbar.settings"),
+                                &ShowSettings,
+                                Some(CONTEXT),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_settings(&ShowSettings, window, cx)
                             })),
@@ -1226,10 +1256,10 @@ impl Workspace {
     /// "connection · database · schema.table" for the status bar.
     fn location(&self, cx: &App) -> SharedString {
         let Some(selection) = &self.selection else {
-            return "未選取連線".into();
+            return t!("workspace.no_connection").into();
         };
         let Some(config) = self.connections.read(cx).get(selection.connection) else {
-            return "未選取連線".into();
+            return t!("workspace.no_connection").into();
         };
         let mut parts = vec![config.name.clone()];
         parts.extend(selection.database.as_ref().map(ToString::to_string));
@@ -1251,7 +1281,7 @@ impl Workspace {
                 .justify_center()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("在左欄雙擊資料表以檢視資料，或按「新查詢」撰寫 SQL")
+                .child(SharedString::from(t!("workspace.empty_hint")))
                 .into_any_element();
         };
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
@@ -1305,7 +1335,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .tooltip("關閉分頁")
+                        .tooltip(t!("workspace.close_tab"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(ix, window, cx);
@@ -1491,10 +1521,11 @@ fn save_then(
 /// Report a failed store write as a notification on `window`.
 fn notify_failure(
     task: Task<Result<(), String>>,
-    title: &'static str,
+    title: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let title = title.into();
     let window_handle = window.window_handle();
     cx.spawn(async move |cx| {
         if let Err(err) = task.await {

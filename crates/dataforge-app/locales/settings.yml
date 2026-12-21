@@ -1,0 +1,133 @@
+_version: 2
+settings:
+  title:
+    en: Settings
+    zh-TW: 設定
+  done:
+    en: Done
+    zh-TW: 完成
+  default_choice:
+    en: "%{value} (default)"
+    zh-TW: "%{value}（預設）"
+  rows:
+    en: "%{count} rows"
+    zh-TW: "%{count} 列"
+  entries:
+    en: "%{count} entries"
+    zh-TW: "%{count} 筆"
+  time:
+    unlimited:
+      en: No limit
+      zh-TW: 無限制
+    hour:
+      en: 1 hour
+      zh-TW: 1 小時
+    hours:
+      en: "%{count} hours"
+      zh-TW: "%{count} 小時"
+    minute:
+      en: 1 minute
+      zh-TW: 1 分鐘
+    minutes:
+      en: "%{count} minutes"
+      zh-TW: "%{count} 分鐘"
+    seconds:
+      en: "%{count} seconds"
+      zh-TW: "%{count} 秒"
+  appearance:
+    page:
+      en: Appearance
+      zh-TW: 外觀
+    title:
+      en: Color Scheme
+      zh-TW: 配色
+    system:
+      en: Same as System
+      zh-TW: 跟隨系統
+    light:
+      en: Light
+      zh-TW: 淺色
+    dark:
+      en: Dark
+      zh-TW: 深色
+  language:
+    title:
+      en: Language
+      zh-TW: 語言
+    description:
+      en: Takes effect the next time Dataforge opens.
+      zh-TW: 重新開啟 Dataforge 後套用。
+  scale:
+    title:
+      en: Interface Scale
+      zh-TW: 介面縮放
+    description:
+      en: Text, spacing and controls scale together.
+      zh-TW: 文字、間距與控制項會一起縮放。
+  editor:
+    page:
+      en: Editor
+      zh-TW: 編輯器
+  font:
+    title:
+      en: Font
+      zh-TW: 字型
+    search:
+      en: Search fonts
+      zh-TW: 搜尋字型
+    description:
+      en: Used in the SQL editor and result cells.
+      zh-TW: 用於 SQL 編輯器與結果儲存格。
+    default:
+      en: Default
+      zh-TW: 預設
+    not_installed:
+      en: "%{family} (not installed)"
+      zh-TW: "%{family}（未安裝）"
+  font_size:
+    title:
+      en: Font Size
+      zh-TW: 字級
+  query:
+    page:
+      en: Query
+      zh-TW: 查詢
+  row_limit:
+    title:
+      en: Result Row Limit
+      zh-TW: 結果列數上限
+    description:
+      en: The most rows fetched for each result; past this the server is asked to stop.
+      zh-TW: 每個結果最多取回的列數，超過時會請伺服器停止。
+  query_timeout:
+    title:
+      en: Timeout
+      zh-TW: 逾時
+    description:
+      en: A statement running longer than this is stopped on the server.
+      zh-TW: 語句執行超過這個時間，會請伺服器停止。
+  history_limit:
+    title:
+      en: History Entries Kept
+      zh-TW: 歷史保留筆數
+    description:
+      en: Older entries past this are deleted the next time a query runs.
+      zh-TW: 超過的舊紀錄會在下次執行查詢時刪除。
+  table:
+    page:
+      en: Tables
+      zh-TW: 資料表
+  page_size:
+    title:
+      en: Rows per Page
+      zh-TW: 每頁列數
+    description:
+      en: The default for new table tabs; each tab can still change it at the bottom.
+      zh-TW: 新開資料表分頁的預設值，分頁底部仍可個別切換。
+  table_timeout:
+    title:
+      en: Load Timeout
+      zh-TW: 載入逾時
+    description:
+      en: The longest a page of rows or the total row count may take to load.
+      zh-TW: 載入一頁資料或計算總列數的時間上限。

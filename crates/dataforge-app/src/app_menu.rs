@@ -4,6 +4,7 @@
 
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::query_view::{CancelQuery, RunAll, RunStatement, SaveQuery};
 use crate::settings::{ResetZoom, ZoomIn, ZoomOut};
@@ -28,49 +29,53 @@ pub fn init(cx: &mut App) {
 
     cx.set_menus([
         Menu::new("Dataforge").items([
-            MenuItem::action("設定…", ShowSettings),
+            MenuItem::action(t!("app_menu.settings"), ShowSettings),
             MenuItem::separator(),
-            MenuItem::os_submenu("服務", SystemMenuType::Services),
+            MenuItem::os_submenu(t!("app_menu.services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("隱藏 Dataforge", Hide),
-            MenuItem::action("隱藏其他", HideOthers),
-            MenuItem::action("全部顯示", ShowAll),
+            MenuItem::action(t!("app_menu.hide"), Hide),
+            MenuItem::action(t!("app_menu.hide_others"), HideOthers),
+            MenuItem::action(t!("app_menu.show_all"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action("結束 Dataforge", Quit),
+            MenuItem::action(t!("app_menu.quit"), Quit),
         ]),
-        Menu::new("檔案").items([
-            MenuItem::action("新增連線…", NewConnection),
-            MenuItem::action("新增資料夾…", NewFolder),
-            MenuItem::action("新查詢", NewQuery),
+        Menu::new(t!("app_menu.file.menu")).items([
+            MenuItem::action(t!("app_menu.file.new_connection"), NewConnection),
+            MenuItem::action(t!("app_menu.file.new_folder"), NewFolder),
+            MenuItem::action(t!("app_menu.file.new_query"), NewQuery),
             MenuItem::separator(),
-            MenuItem::action("儲存查詢", SaveQuery),
+            MenuItem::action(t!("app_menu.file.save_query"), SaveQuery),
             MenuItem::separator(),
-            MenuItem::action("關閉分頁", CloseTab),
+            MenuItem::action(t!("app_menu.file.close_tab"), CloseTab),
         ]),
-        Menu::new("編輯").items([
-            MenuItem::os_action("復原", Undo, OsAction::Undo),
-            MenuItem::os_action("重做", Redo, OsAction::Redo),
+        Menu::new(t!("app_menu.edit.menu")).items([
+            MenuItem::os_action(t!("app_menu.edit.undo"), Undo, OsAction::Undo),
+            MenuItem::os_action(t!("app_menu.edit.redo"), Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action("剪下", Cut, OsAction::Cut),
-            MenuItem::os_action("拷貝", Copy, OsAction::Copy),
-            MenuItem::os_action("貼上", Paste, OsAction::Paste),
-            MenuItem::os_action("全選", SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(t!("app_menu.edit.cut"), Cut, OsAction::Cut),
+            MenuItem::os_action(t!("app_menu.edit.copy"), Copy, OsAction::Copy),
+            MenuItem::os_action(t!("app_menu.edit.paste"), Paste, OsAction::Paste),
+            MenuItem::os_action(
+                t!("app_menu.edit.select_all"),
+                SelectAll,
+                OsAction::SelectAll,
+            ),
         ]),
-        Menu::new("檢視").items([
-            MenuItem::action("指令面板…", ShowPalette),
-            MenuItem::action("查詢歷史", ShowHistory),
+        Menu::new(t!("app_menu.view.menu")).items([
+            MenuItem::action(t!("app_menu.view.command_palette"), ShowPalette),
+            MenuItem::action(t!("app_menu.view.query_history"), ShowHistory),
             MenuItem::separator(),
-            MenuItem::action("切換左欄", ToggleNavigator),
-            MenuItem::action("切換右欄", ToggleInspector),
+            MenuItem::action(t!("app_menu.view.toggle_navigator"), ToggleNavigator),
+            MenuItem::action(t!("app_menu.view.toggle_inspector"), ToggleInspector),
             MenuItem::separator(),
-            MenuItem::action("實際大小", ResetZoom),
-            MenuItem::action("放大", ZoomIn),
-            MenuItem::action("縮小", ZoomOut),
+            MenuItem::action(t!("app_menu.view.actual_size"), ResetZoom),
+            MenuItem::action(t!("app_menu.view.zoom_in"), ZoomIn),
+            MenuItem::action(t!("app_menu.view.zoom_out"), ZoomOut),
         ]),
-        Menu::new("查詢").items([
-            MenuItem::action("執行語句", RunStatement),
-            MenuItem::action("執行全部", RunAll),
-            MenuItem::action("停止", CancelQuery),
+        Menu::new(t!("app_menu.query.menu")).items([
+            MenuItem::action(t!("app_menu.query.run_statement"), RunStatement),
+            MenuItem::action(t!("app_menu.query.run_all"), RunAll),
+            MenuItem::action(t!("app_menu.query.stop"), CancelQuery),
         ]),
     ]);
 }

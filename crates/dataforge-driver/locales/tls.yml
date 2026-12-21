@@ -1,0 +1,35 @@
+_version: 2
+tls:
+  ca_file:
+    en: CA certificate file
+    zh-TW: CA 憑證檔
+  client_cert:
+    en: client certificate
+    zh-TW: 用戶端憑證
+  client_key:
+    en: client key
+    zh-TW: 用戶端私鑰
+  pair_required:
+    en: The client certificate and key must be set together.
+    zh-TW: 用戶端憑證與私鑰需要一起設定
+  read_failed:
+    en: "Couldn't read %{what} %{path}: %{error}"
+    zh-TW: "無法讀取%{what} %{path}：%{error}"
+  invalid:
+    en: "Invalid %{what} %{path}: %{detail}"
+    zh-TW: "%{what} %{path} 格式不正確：%{detail}"
+  no_pem_cert:
+    en: no PEM certificate found
+    zh-TW: 找不到 PEM 憑證
+  no_pem_key:
+    en: no unencrypted PEM key found
+    zh-TW: 找不到未加密的 PEM 私鑰
+  bad_ca_cert:
+    en: "The CA certificate file has an invalid certificate: %{error}"
+    zh-TW: "CA 憑證檔裡有無效的憑證：%{error}"
+  ca_unusable:
+    en: "Couldn't use the CA certificate: %{error}"
+    zh-TW: "無法使用 CA 憑證：%{error}"
+  identity_unusable:
+    en: "Couldn't use the client certificate and key: %{error}"
+    zh-TW: "無法使用用戶端憑證與私鑰：%{error}"

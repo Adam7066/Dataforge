@@ -16,6 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::catalog::Catalog;
 use crate::connections::Connections;
@@ -137,7 +138,7 @@ impl Render for PasswordPrompt {
             .when(self.offer_remember, |this| {
                 this.child(
                     Checkbox::new("password-prompt-remember")
-                        .label("存到系統鑰匙圈")
+                        .label(SharedString::from(t!("password_prompt.remember")))
                         .checked(self.remember)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.remember = *checked;
@@ -166,7 +167,7 @@ pub fn ask(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<PasswordPrompt> {
-    let title = format!("連線到「{}」", config.name);
+    let title = SharedString::from(t!("password_prompt.title", name = config.name));
     let prompt =
         cx.new(|cx| PasswordPrompt::new(catalog, connections, config, offer_remember, window, cx));
     window.open_dialog(cx, {
@@ -192,13 +193,13 @@ pub fn ask(
                         .child(
                             Button::new("password-prompt-cancel")
                                 .outline()
-                                .label("取消")
+                                .label(SharedString::from(t!("password_prompt.cancel")))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("password-prompt-connect")
                                 .primary()
-                                .label("連線")
+                                .label(SharedString::from(t!("password_prompt.connect")))
                                 .loading(connecting)
                                 .disabled(connecting)
                                 .on_click({

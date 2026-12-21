@@ -1,0 +1,96 @@
+_version: 2
+navigator:
+  empty:
+    en: (Empty)
+    zh-TW: （空）
+  loading:
+    en: Loading…
+    zh-TW: 載入中…
+  no_match:
+    en: No matching tables
+    zh-TW: 沒有符合的資料表
+  orphan_queries:
+    en: Queries Without a Connection
+    zh-TW: 未指定連線的查詢
+  queries:
+    en: Queries
+    zh-TW: 查詢
+  tables:
+    en: Tables
+    zh-TW: 資料表
+  views:
+    en: Views
+    zh-TW: 檢視
+  search_placeholder:
+    en: Search tables
+    zh-TW: 搜尋資料表
+  connect_failed:
+    en: "Couldn't connect to “%{name}”"
+    zh-TW: "無法連線到「%{name}」"
+  arrange_failed:
+    en: Couldn't move the connection
+    zh-TW: 無法調整連線的位置
+  new_folder_title:
+    en: New Folder
+    zh-TW: 新增資料夾
+  rename_folder_title:
+    en: Rename Folder
+    zh-TW: 重新命名資料夾
+  load_connections_failed:
+    en: "Couldn't read connections: %{error}"
+    zh-TW: "無法讀取連線：%{error}"
+  no_connections:
+    en: No connections yet
+    zh-TW: 還沒有連線
+  new_connection:
+    en: New Connection
+    zh-TW: 新增連線
+  menu:
+    new_connection:
+      en: New Connection…
+      zh-TW: 新增連線…
+    new_folder:
+      en: New Folder…
+      zh-TW: 新增資料夾…
+    new_query:
+      en: New Query
+      zh-TW: 新查詢
+    refresh:
+      en: Refresh
+      zh-TW: 重新整理
+    disconnect:
+      en: Disconnect
+      zh-TW: 中斷連線
+    connect:
+      en: Connect
+      zh-TW: 連線
+    edit:
+      en: Edit…
+      zh-TW: 編輯…
+    duplicate:
+      en: Duplicate
+      zh-TW: 複製
+    delete:
+      en: Delete…
+      zh-TW: 刪除…
+    rename:
+      en: Rename…
+      zh-TW: 重新命名…
+    delete_folder:
+      en: Delete Folder
+      zh-TW: 刪除資料夾
+    open_data:
+      en: Open Data
+      zh-TW: 開啟資料
+    copy_name:
+      en: Copy Name
+      zh-TW: 複製名稱
+    open:
+      en: Open
+      zh-TW: 開啟
+    move_to_folder:
+      en: Move to Folder…
+      zh-TW: 移到資料夾…
+    rename_folder:
+      en: Rename Folder…
+      zh-TW: 重新命名資料夾…

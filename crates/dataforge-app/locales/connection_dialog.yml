@@ -1,0 +1,231 @@
+_version: 2
+connection_dialog:
+  section:
+    general:
+      en: General
+      zh-TW: 一般
+  color:
+    none:
+      en: None
+      zh-TW: 無
+    red:
+      en: Red
+      zh-TW: 紅
+    yellow:
+      en: Yellow
+      zh-TW: 黃
+    green:
+      en: Green
+      zh-TW: 綠
+    cyan:
+      en: Cyan
+      zh-TW: 青
+    blue:
+      en: Blue
+      zh-TW: 藍
+    magenta:
+      en: Purple
+      zh-TW: 紫
+  ssl:
+    disable:
+      en: Disable
+      zh-TW: 停用
+    prefer:
+      en: Prefer
+      zh-TW: 可用時加密
+    require:
+      en: Require
+      zh-TW: 必須加密
+    verify_ca:
+      en: Verify CA
+      zh-TW: 驗證 CA
+    verify_full:
+      en: Verify CA and Host Name
+      zh-TW: 驗證 CA 與主機名稱
+    disable_description:
+      en: Don't encrypt the connection.
+      zh-TW: 不加密連線。
+    prefer_description:
+      en: Encrypt when the server supports it; don't verify the certificate.
+      zh-TW: 伺服器支援時加密，不驗證憑證。
+    require_description:
+      en: Always encrypt; don't verify the certificate.
+      zh-TW: 一定加密，不驗證憑證。
+    verify_ca_description:
+      en: Check that a trusted CA issued the certificate.
+      zh-TW: 確認憑證由信任的 CA 簽發。
+    verify_full_description:
+      en: Check that a trusted CA issued the certificate and that it belongs to this host.
+      zh-TW: 確認憑證由信任的 CA 簽發，且屬於這台主機。
+  choose:
+    en: Choose
+    zh-TW: 選擇
+  no_folder:
+    en: No Folder
+    zh-TW: 不放資料夾
+  placeholder:
+    password_unchanged:
+      en: Leave empty to keep it unchanged
+      zh-TW: 留空表示不變更
+    password_from_original:
+      en: Leave empty to use the original connection's password
+      zh-TW: 留空表示沿用原連線的密碼
+    ca_cert:
+      en: Leave empty to use the built-in public CAs
+      zh-TW: 留空使用內建的公開 CA
+    optional:
+      en: Optional
+      zh-TW: 選填
+    ssh_host:
+      en: "e.g. bastion"
+      zh-TW: 例如 bastion
+    name:
+      en: "e.g. prod-mysql"
+      zh-TW: 例如 prod-mysql
+    host:
+      en: Host name or IP
+      zh-TW: 主機名稱或 IP
+    file:
+      en: "e.g. /home/me/app.db"
+      zh-TW: 例如 /home/me/app.db
+  error:
+    client_key_missing:
+      en: Choose the private key too
+      zh-TW: 請同時選擇私鑰
+    client_cert_missing:
+      en: Choose the certificate too
+      zh-TW: 請同時選擇憑證
+    name_missing:
+      en: Enter a name
+      zh-TW: 請輸入名稱
+    host_missing:
+      en: Enter a host
+      zh-TW: 請輸入主機
+    port_invalid:
+      en: Enter 1–65535
+      zh-TW: 請輸入 1–65535
+    ssh_host_missing:
+      en: Enter or choose an SSH host alias
+      zh-TW: 請輸入或選擇 SSH 主機別名
+    file_missing:
+      en: Choose a database file
+      zh-TW: 請選擇資料庫檔案
+  test:
+    no_stored_password:
+      en: The system keyring has no password for this connection. Enter it in the Password field.
+      zh-TW: 系統鑰匙圈裡沒有這個連線的密碼，請在密碼欄輸入
+    opened:
+      en: "Opened · SQLite %{version}"
+      zh-TW: "開啟成功 · SQLite %{version}"
+    connected:
+      en: "Connected · server version %{version}"
+      zh-TW: "連線成功 · 伺服器版本 %{version}"
+    interrupted:
+      en: "Connection test interrupted: %{error}"
+      zh-TW: "連線測試中斷：%{error}"
+    testing:
+      en: Testing…
+      zh-TW: 測試中…
+  browse:
+    en: Browse…
+    zh-TW: 瀏覽…
+  create:
+    en: Create…
+    zh-TW: 建立…
+  create_tooltip:
+    en: Create a new empty database at a location you choose
+    zh-TW: 在選定的位置建立新的空白資料庫
+  field:
+    kind:
+      en: Type
+      zh-TW: 類型
+    name:
+      en: Name
+      zh-TW: 名稱
+    file:
+      en: Database File
+      zh-TW: 資料庫檔案
+    folder:
+      en: Folder
+      zh-TW: 資料夾
+    host:
+      en: Host
+      zh-TW: 主機
+    port:
+      en: Port
+      zh-TW: 連接埠
+    user:
+      en: User
+      zh-TW: 使用者
+    password:
+      en: Password
+      zh-TW: 密碼
+    password_storage:
+      en: Password Storage
+      zh-TW: 密碼保存
+    database:
+      en: Default Database
+      zh-TW: 預設資料庫
+    color:
+      en: Color
+      zh-TW: 標籤顏色
+    read_only:
+      en: Read-only
+      zh-TW: 唯讀
+    ssl_mode:
+      en: Mode
+      zh-TW: 模式
+    ca_cert:
+      en: CA Certificate
+      zh-TW: CA 憑證
+    client_cert:
+      en: Client Certificate
+      zh-TW: 用戶端憑證
+    client_key:
+      en: Client Private Key
+      zh-TW: 用戶端私鑰
+    ssh_host:
+      en: SSH Host Alias
+      zh-TW: SSH 主機別名
+  password_mode:
+    keyring:
+      en: Save in System Keyring
+      zh-TW: 存在系統鑰匙圈
+    ask:
+      en: Ask Every Time
+      zh-TW: 每次連線時詢問
+  ssh:
+    description:
+      en: Connects with the system's ssh and ~/.ssh/config, like running ssh with the alias in a terminal. When on, the Host and Port on the General tab are the database's address as the SSH host sees it.
+      zh-TW: 用系統的 ssh 與 ~/.ssh/config 連線，就像在終端機執行 ssh 別名。啟用後，「一般」分頁的主機與連接埠要填 SSH 主機看到的資料庫位址。
+    enabled:
+      en: Connect Through SSH Tunnel
+      zh-TW: 透過 SSH tunnel 連線
+    host_description:
+      en: "It must connect without a password prompt: key login, with the key's passphrase in ssh-agent or the keychain, and the host already in known_hosts."
+      zh-TW: 需能不輸入密碼直接連上：用金鑰登入，私鑰密碼在 ssh-agent 或鑰匙圈裡，且主機已在 known_hosts。
+  client_cert_description:
+    en: Only needed when the server asks for a client certificate.
+    zh-TW: 伺服器要求用戶端憑證時才需要。
+  client_key_description:
+    en: An unencrypted PEM file.
+    zh-TW: 未加密的 PEM 檔。
+  title:
+    edit:
+      en: Edit Connection
+      zh-TW: 編輯連線
+    new:
+      en: New Connection
+      zh-TW: 新增連線
+    copy:
+      en: Duplicate Connection
+      zh-TW: 複製連線
+  test_connection:
+    en: Test Connection
+    zh-TW: 測試連線
+  cancel:
+    en: Cancel
+    zh-TW: 取消
+  save:
+    en: Save
+    zh-TW: 儲存

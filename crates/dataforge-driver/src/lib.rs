@@ -18,6 +18,9 @@ mod sqlite;
 mod ssh;
 mod tls;
 
+// Error messages, in the locale the app sets.
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub use model::{
     Cell, ColumnInfo, FetchOptions, ForeignKeyInfo, IndexInfo, ResultColumn, ResultSet, SortOrder,
     TableRef, TableStructure, order_by, quote, select_sql,
@@ -30,6 +33,7 @@ pub use ssh::host_aliases;
 use std::{future::Future, sync::Arc, time::Duration};
 
 use dataforge_core::{ConnectionConfig, DbKind};
+use rust_i18n::t;
 
 /// How long a connection attempt may take before we give up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,11 +48,11 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// A failure, carrying the most specific message the server or client gave.
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {
-    #[error("連線逾時（{} 秒）", CONNECT_TIMEOUT.as_secs())]
+    #[error("{}", t!("driver.connect_timeout", seconds = CONNECT_TIMEOUT.as_secs()))]
     Timeout,
-    #[error("查詢逾時（{} 秒）", .0.as_secs())]
+    #[error("{}", t!("driver.query_timeout", seconds = .0.as_secs()))]
     QueryTimeout(Duration),
-    #[error("查詢已取消")]
+    #[error("{}", t!("driver.cancelled"))]
     Cancelled,
     #[error("{0}")]
     Postgres(String),
@@ -232,10 +236,15 @@ impl Session {
             // up only as a reset; ssh says why.
             (Err(err), Some(tunnel)) => {
                 return Err(match tunnel.forward_error() {
-                    Some(reason) => DriverError::Ssh(format!(
-                        "SSH 主機連不到 {}:{}：{reason}",
-                        config.host, config.port
-                    )),
+                    Some(reason) => DriverError::Ssh(
+                        t!(
+                            "driver.ssh_unreachable",
+                            host = config.host,
+                            port = config.port,
+                            reason = reason
+                        )
+                        .into_owned(),
+                    ),
                     None => err,
                 });
             }
@@ -456,7 +465,7 @@ impl QueryConnection {
             QueryBackend::Sqlite(_) => DriverError::Sqlite(message),
         };
         let Some(statement) = self.dialect.explain_sql(mode, sql) else {
-            return Err(fail("這個資料庫不支援這種查詢計畫".into()));
+            return Err(fail(t!("driver.plan_unsupported").into_owned()));
         };
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         self.run(&statement, PLAN_ROWS, &events).await?;
@@ -501,7 +510,7 @@ impl QueryConnection {
                 }
             }
         };
-        parsed.map_err(|err| fail(format!("無法解讀查詢計畫：{err}")))
+        parsed.map_err(|err| fail(t!("driver.plan_unreadable", error = err).into_owned()))
     }
 
     /// Run `work`, a statement on this connection, stopping it on the server
@@ -599,5 +608,22 @@ mod tests {
             user_first(DbKind::Postgres, schemas.to_vec()),
             ["analytics", "public", "information_schema", "pg_catalog"]
         );
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    #[test]
+    fn every_text_is_translated() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let problems = dataforge_core::i18n_check::problems(&src, |locale| {
+            crate::_rust_i18n_backend()
+                .messages_for_locale(locale)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, text)| (key.into_owned(), text.into_owned()))
+                .collect()
+        });
+        assert!(problems.is_empty(), "{problems:#?}");
     }
 }

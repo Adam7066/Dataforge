@@ -19,13 +19,23 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::catalog::{Catalog, Fetch};
 use crate::connections::Connections;
 use crate::navigator::Selection;
 use crate::result_grid::group_digits;
 
-const LABEL_WIDTH: f32 = 88.;
+/// The label column's width: room for the longest label, e.g. 預設資料庫 or
+/// "Foreign Keys", which English needs more room for. In rems, so it scales
+/// with the interface.
+fn label_width() -> Rems {
+    if rust_i18n::locale().starts_with("zh") {
+        rems(5.5)
+    } else {
+        rems(6.5)
+    }
+}
 
 /// What the inspector shows for a table; it stays as chosen across tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,9 +117,9 @@ impl Inspector {
 
     fn render_connection(&self, config: ConnectionConfig, cx: &App) -> AnyElement {
         let ssl = crate::connection_dialog::ssl_label(config.ssl_mode);
-        let password = match config.password_mode {
-            PasswordMode::Keyring => "存在系統鑰匙圈",
-            PasswordMode::AskEveryTime => "每次連線時詢問",
+        let password: SharedString = match config.password_mode {
+            PasswordMode::Keyring => t!("inspector.keyring").into(),
+            PasswordMode::AskEveryTime => t!("inspector.ask_every_time").into(),
         };
         let optional = |value: Option<String>| value.unwrap_or_else(|| "—".into());
         let version = self
@@ -128,31 +138,57 @@ impl Inspector {
             .child(
                 DescriptionList::horizontal()
                     .columns(1)
-                    .label_width(px(LABEL_WIDTH))
+                    .label_width(label_width())
                     .map(|list| {
                         if config.kind.is_file() {
-                            return list.item("檔案", config.address(), 1);
-                        }
-                        list.item("主機", config.address(), 1)
-                            .item(
-                                "使用者",
-                                optional(Some(config.username.clone()).filter(|u| !u.is_empty())),
+                            return list.item(
+                                SharedString::from(t!("inspector.file")),
+                                config.address(),
                                 1,
-                            )
-                            .item("預設資料庫", optional(config.database.clone()), 1)
+                            );
+                        }
+                        list.item(
+                            SharedString::from(t!("inspector.host")),
+                            config.address(),
+                            1,
+                        )
+                        .item(
+                            SharedString::from(t!("inspector.user")),
+                            optional(Some(config.username.clone()).filter(|u| !u.is_empty())),
+                            1,
+                        )
+                        .item(
+                            SharedString::from(t!("inspector.default_database")),
+                            optional(config.database.clone()),
+                            1,
+                        )
                     })
-                    .item("資料夾", optional(folder), 1)
+                    .item(
+                        SharedString::from(t!("inspector.folder")),
+                        optional(folder),
+                        1,
+                    )
                     .when(!config.kind.is_file(), |list| {
                         list.item("SSL", ssl, 1)
                             .item("SSH", optional(config.tunnel().map(str::to_owned)), 1)
-                            .item("密碼", password, 1)
+                            .item(SharedString::from(t!("inspector.password")), password, 1)
                     })
-                    .item("唯讀", if config.read_only { "是" } else { "否" }, 1)
                     .item(
-                        "狀態",
+                        SharedString::from(t!("inspector.read_only")),
+                        if config.read_only {
+                            SharedString::from(t!("inspector.answer_yes"))
+                        } else {
+                            SharedString::from(t!("inspector.answer_no"))
+                        },
+                        1,
+                    )
+                    .item(
+                        SharedString::from(t!("inspector.status")),
                         match version {
-                            Some(version) => format!("已連線 · {version}"),
-                            None => "未連線".into(),
+                            Some(version) => {
+                                SharedString::from(t!("inspector.connected", version = version))
+                            }
+                            None => t!("inspector.not_connected").into(),
                         },
                         1,
                     ),
@@ -179,7 +215,7 @@ impl Inspector {
                 Mode::Info => 1,
             })
             .child(Tab::new().flex_1().label("DDL"))
-            .child(Tab::new().flex_1().label("資訊"))
+            .child(Tab::new().flex_1().label(t!("inspector.info_tab")))
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.mode = if *ix == 0 { Mode::Ddl } else { Mode::Info };
                 cx.notify();
@@ -191,8 +227,8 @@ impl Inspector {
             None => table.database.clone(),
         };
         let kind_label = match kind {
-            TableKind::Table => "資料表",
-            TableKind::View => "檢視",
+            TableKind::Table => t!("inspector.table"),
+            TableKind::View => t!("inspector.view"),
         };
         // The DDL names the table itself; the summary needs a heading.
         let body = v_flex()
@@ -208,7 +244,9 @@ impl Inspector {
 
         let content = match mode {
             Mode::Info => match catalog.structure(connection, table) {
-                None if !catalog.is_connected(connection) => note("連線後顯示", cx),
+                None if !catalog.is_connected(connection) => {
+                    note(t!("inspector.shown_when_connected"), cx)
+                }
                 None | Some(Fetch::Loading(_)) => loading(cx),
                 Some(Fetch::Failed(err)) => error(err.clone(), cx),
                 Some(Fetch::Ready(structure)) => info_list(structure),
@@ -224,7 +262,7 @@ impl Inspector {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Copy)
-                                    .label("複製")
+                                    .label(t!("inspector.copy"))
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copied.to_string(),
@@ -243,7 +281,9 @@ impl Inspector {
                         .into_any_element()
                 }
                 Some(Fetch::Failed(err)) => error(err.clone(), cx),
-                None if !catalog.is_connected(connection) => note("連線後顯示", cx),
+                None if !catalog.is_connected(connection) => {
+                    note(t!("inspector.shown_when_connected"), cx)
+                }
                 _ => loading(cx),
             },
         };
@@ -284,11 +324,11 @@ fn heading(title: impl Into<SharedString>, subtitle: impl Into<SharedString>, cx
         )
 }
 
-fn note(text: &'static str, cx: &App) -> AnyElement {
+fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .child(text)
+        .child(text.into())
         .into_any_element()
 }
 
@@ -298,7 +338,7 @@ fn loading(cx: &App) -> AnyElement {
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(Spinner::new().small())
-        .child("載入中…")
+        .child(t!("inspector.loading"))
         .into_any_element()
 }
 
@@ -314,11 +354,19 @@ fn error(message: SharedString, cx: &App) -> AnyElement {
 fn info_list(structure: &Arc<TableStructure>) -> AnyElement {
     let mut info = DescriptionList::horizontal()
         .columns(1)
-        .label_width(px(LABEL_WIDTH));
+        .label_width(label_width());
     if let Some(rows) = structure.estimated_rows {
-        info = info.item("估計列數", group_digits(rows), 1);
+        info = info.item(
+            SharedString::from(t!("inspector.estimated_rows")),
+            group_digits(rows),
+            1,
+        );
     }
-    info = info.item("欄位", structure.columns.len().to_string(), 1);
+    info = info.item(
+        SharedString::from(t!("inspector.columns")),
+        structure.columns.len().to_string(),
+        1,
+    );
     let primary_key: Vec<_> = structure
         .columns
         .iter()
@@ -326,16 +374,36 @@ fn info_list(structure: &Arc<TableStructure>) -> AnyElement {
         .map(|column| column.name.as_str())
         .collect();
     if !primary_key.is_empty() {
-        info = info.item("主鍵", primary_key.join(", "), 1);
+        info = info.item(
+            SharedString::from(t!("inspector.primary_key")),
+            primary_key.join(", "),
+            1,
+        );
     }
     info = info
-        .item("索引", structure.indexes.len().to_string(), 1)
-        .item("外鍵", structure.foreign_keys.len().to_string(), 1);
+        .item(
+            SharedString::from(t!("inspector.indexes")),
+            structure.indexes.len().to_string(),
+            1,
+        )
+        .item(
+            SharedString::from(t!("inspector.foreign_keys")),
+            structure.foreign_keys.len().to_string(),
+            1,
+        );
     if let Some(engine) = &structure.engine {
-        info = info.item("引擎", engine.clone(), 1);
+        info = info.item(
+            SharedString::from(t!("inspector.engine")),
+            engine.clone(),
+            1,
+        );
     }
     if let Some(comment) = &structure.comment {
-        info = info.item("註解", comment.clone(), 1);
+        info = info.item(
+            SharedString::from(t!("inspector.comment")),
+            comment.clone(),
+            1,
+        );
     }
     info.into_any_element()
 }
@@ -374,7 +442,7 @@ impl Render for Inspector {
                 .justify_center()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("選取連線或資料表以檢視")
+                .child(t!("inspector.select_something"))
                 .into_any_element(),
         };
 

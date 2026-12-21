@@ -1,0 +1,84 @@
+_version: 2
+plan_view:
+  execution:
+    en: "Execution %{time}"
+    zh-TW: "執行 %{time}"
+  planning:
+    en: "Planning %{time}"
+    zh-TW: "規劃 %{time}"
+  estimated_cost:
+    en: "Estimated cost %{cost}"
+    zh-TW: "預估成本 %{cost}"
+  estimated_only:
+    en: Estimated, not run
+    zh-TW: 預估，未執行
+  warning_one:
+    en: 1 warning
+    zh-TW: 1 個警示
+  warnings:
+    en: "%{count} warnings"
+    zh-TW: "%{count} 個警示"
+  copy:
+    en: Copy
+    zh-TW: 複製
+  plan_tab:
+    en: Plan
+    zh-TW: 計畫
+  raw_tab:
+    en: Raw Output
+    zh-TW: 原始輸出
+  step:
+    en: Step
+    zh-TW: 步驟
+  est_rows:
+    en: Est. Rows
+    zh-TW: 預估列數
+  actual_rows:
+    en: Actual Rows
+    zh-TW: 實際列數
+  self_time:
+    en: Self Time
+    zh-TW: 自身耗時
+  self_cost:
+    en: Self Cost
+    zh-TW: 自身成本
+  share:
+    en: Share
+    zh-TW: 佔比
+  select_step:
+    en: Select a step to see its details
+    zh-TW: 選取步驟以檢視詳細資訊
+  table:
+    en: Table
+    zh-TW: 資料表
+  index:
+    en: Index
+    zh-TW: 索引
+  loops:
+    en: Loops
+    zh-TW: 迴圈次數
+  total_time:
+    en: Total Time
+    zh-TW: 累計耗時
+  total_cost:
+    en: Total Cost
+    zh-TW: 累計成本
+  warning:
+    full_scan:
+      en: "Full table scan: reads every row of the table. If only some are needed, index the columns in the filter."
+      zh-TW: 全表掃描：逐列讀取整張資料表。如果只需要其中一部分，可以在篩選條件的欄位上建立索引。
+    row_misestimate:
+      en: "Row estimate off: estimated %{estimated}, actual %{actual}. Statistics may be stale; run ANALYZE and check the plan again."
+      zh-TW: "列數估計偏差：預估 %{estimated} 列，實際 %{actual} 列。統計資訊可能過期，可以先執行 ANALYZE 再查看計畫。"
+    sort_on_disk:
+      en: "Sort spilled to disk: the data to sort exceeds work_mem, so temporary files are used, which is slower."
+      zh-TW: 排序寫入磁碟：要排序的資料超出 work_mem，改用暫存檔，速度較慢。
+    temp_btree:
+      en: "Temporary B-tree: no index provides the needed order, so SQLite sorts or groups separately."
+      zh-TW: 使用暫存 B-tree：沒有索引能提供需要的順序，SQLite 另外排序或分組。
+    filesort:
+      en: "Extra sort (filesort): no index provides the needed order, so the server sorts separately. On large data, consider indexing the sort columns."
+      zh-TW: 額外排序（filesort）：沒有索引能提供需要的順序，伺服器另外排序。資料量大時，可以考慮在排序欄位上建立索引。
+    temp_table:
+      en: "Temporary table: one is created for grouping, removing duplicates, or sorting. On large data it may be written to disk."
+      zh-TW: 使用暫存表：分組、去除重複或排序時另外建立暫存表。資料量大時可能寫入磁碟。

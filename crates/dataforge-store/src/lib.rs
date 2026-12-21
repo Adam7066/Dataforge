@@ -4,6 +4,9 @@
 
 mod secrets;
 
+// Error messages, in the locale the app sets.
+rust_i18n::i18n!("locales", fallback = "en");
+
 use std::path::{Path, PathBuf};
 
 use dataforge_core::layout::Entry;
@@ -11,23 +14,24 @@ use dataforge_core::{
     ConnectionConfig, ConnectionFolder, ConnectionId, FolderId, Layout, QueryId, SavedQuery,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
+use rust_i18n::t;
 
 pub use secrets::{KeyringSecrets, MemorySecrets, SecretError, SecretStore};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("無法找到使用者資料目錄")]
+    #[error("{}", t!("store.no_data_dir"))]
     NoDataDir,
-    #[error("無法建立資料目錄 {path}：{source}")]
+    #[error("{}", t!("store.create_dir", path = .path.display(), error = .source))]
     CreateDir {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("本機資料庫錯誤：{0}")]
+    #[error("{}", t!("store.sqlite", error = .0))]
     Sqlite(#[from] rusqlite::Error),
-    #[error("連線設定格式錯誤：{0}")]
+    #[error("{}", t!("store.corrupt", error = .0))]
     Corrupt(#[from] serde_json::Error),
-    #[error("本機資料庫版本 {found} 比這個程式支援的 {supported} 新，請更新 Dataforge")]
+    #[error("{}", t!("store.too_new", found = .found, supported = .supported))]
     TooNew { found: i64, supported: i64 },
 }
 
@@ -683,5 +687,22 @@ mod tests {
         store.set_value("layout", "a").unwrap();
         store.set_value("layout", "b").unwrap();
         assert_eq!(store.get_value("layout").unwrap().as_deref(), Some("b"));
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    #[test]
+    fn every_text_is_translated() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let problems = dataforge_core::i18n_check::problems(&src, |locale| {
+            crate::_rust_i18n_backend()
+                .messages_for_locale(locale)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, text)| (key.into_owned(), text.into_owned()))
+                .collect()
+        });
+        assert!(problems.is_empty(), "{problems:#?}");
     }
 }

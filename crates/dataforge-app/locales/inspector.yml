@@ -1,0 +1,86 @@
+_version: 2
+inspector:
+  keyring:
+    en: Save in System Keyring
+    zh-TW: 存在系統鑰匙圈
+  ask_every_time:
+    en: Ask Every Time
+    zh-TW: 每次連線時詢問
+  file:
+    en: File
+    zh-TW: 檔案
+  host:
+    en: Host
+    zh-TW: 主機
+  user:
+    en: User
+    zh-TW: 使用者
+  default_database:
+    en: Database
+    zh-TW: 預設資料庫
+  folder:
+    en: Folder
+    zh-TW: 資料夾
+  password:
+    en: Password
+    zh-TW: 密碼
+  read_only:
+    en: Read-only
+    zh-TW: 唯讀
+  answer_yes:
+    en: "Yes"
+    zh-TW: 是
+  answer_no:
+    en: "No"
+    zh-TW: 否
+  status:
+    en: Status
+    zh-TW: 狀態
+  connected:
+    en: "Connected · %{version}"
+    zh-TW: "已連線 · %{version}"
+  not_connected:
+    en: Not connected
+    zh-TW: 未連線
+  info_tab:
+    en: Info
+    zh-TW: 資訊
+  table:
+    en: Table
+    zh-TW: 資料表
+  view:
+    en: View
+    zh-TW: 檢視
+  shown_when_connected:
+    en: Shown once connected
+    zh-TW: 連線後顯示
+  copy:
+    en: Copy
+    zh-TW: 複製
+  loading:
+    en: Loading…
+    zh-TW: 載入中…
+  estimated_rows:
+    en: Est. Rows
+    zh-TW: 估計列數
+  columns:
+    en: Columns
+    zh-TW: 欄位
+  primary_key:
+    en: Primary Key
+    zh-TW: 主鍵
+  indexes:
+    en: Indexes
+    zh-TW: 索引
+  foreign_keys:
+    en: Foreign Keys
+    zh-TW: 外鍵
+  engine:
+    en: Engine
+    zh-TW: 引擎
+  comment:
+    en: Comment
+    zh-TW: 註解
+  select_something:
+    en: Select a connection or table to inspect
+    zh-TW: 選取連線或資料表以檢視

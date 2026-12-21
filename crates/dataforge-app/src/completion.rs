@@ -21,6 +21,7 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     TextEdit,
 };
+use rust_i18n::t;
 
 use crate::catalog::{Catalog, Children, Fetch, Load, NodeKey};
 
@@ -394,8 +395,8 @@ impl Scope<'_> {
                 kind: Category::Table,
                 detail: Some(
                     match table.kind {
-                        TableKind::Table => "資料表",
-                        TableKind::View => "檢視",
+                        TableKind::Table => t!("completion.table"),
+                        TableKind::View => t!("completion.view"),
                     }
                     .into(),
                 ),
@@ -405,15 +406,15 @@ impl Scope<'_> {
 
     fn namespace_list(&self, out: &mut Vec<Candidate>) {
         let detail = match self.target.kind {
-            DbKind::Postgres => "結構描述",
-            _ => "資料庫",
+            DbKind::Postgres => t!("completion.schema"),
+            _ => t!("completion.database"),
         };
         for namespace in self.namespaces() {
             out.push(Candidate {
                 label: namespace.to_string(),
                 insert: name(self.target.kind, namespace),
                 kind: Category::Namespace,
-                detail: Some(detail.into()),
+                detail: Some(detail.to_string()),
             });
         }
     }
@@ -515,7 +516,7 @@ fn words(kind: DbKind, wants: Wants, expression: bool) -> Vec<Candidate> {
             label: (*f).into(),
             insert: (*f).into(),
             kind: Category::Function,
-            detail: Some("函式".into()),
+            detail: Some(t!("completion.function").into()),
         }));
     }
     out

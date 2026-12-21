@@ -1,0 +1,23 @@
+_version: 2
+saved_queries:
+  query_name:
+    en: Query name
+    zh-TW: 查詢名稱
+  folder_name:
+    en: Folder name
+    zh-TW: 資料夾名稱
+  folder_hint:
+    en: Leave empty for no folder.
+    zh-TW: 留空則不放進資料夾
+  folder_hint_existing:
+    en: "Existing folders: %{folders}. Leave empty for no folder."
+    zh-TW: "現有資料夾：%{folders}。留空則不放進資料夾"
+  folder_separator:
+    en: ", "
+    zh-TW: 、
+  cancel:
+    en: Cancel
+    zh-TW: 取消
+  save:
+    en: Save
+    zh-TW: 儲存

@@ -18,6 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 /// Characters of a value drawn in a cell; the rest waits for a detail view.
 const PREVIEW_CHARS: usize = 200;
@@ -438,7 +439,7 @@ fn cell_menu(
     col: usize,
     menu: PopupMenu,
 ) -> PopupMenu {
-    let item = |label: &'static str, run: fn(&Grid, usize, usize, &mut Window, &mut App)| {
+    let item = |label: SharedString, run: fn(&Grid, usize, usize, &mut Window, &mut App)| {
         let grid = grid.clone();
         PopupMenuItem::new(label).on_click(move |_, window, cx| {
             if let Some(grid) = grid.upgrade() {
@@ -446,24 +447,30 @@ fn cell_menu(
             }
         })
     };
-    menu.item(item("檢視完整內容", show_cell))
+    menu.item(item(t!("result_grid.view_cell").into(), show_cell))
         .separator()
-        .item(item("複製儲存格", |grid, row, col, _, cx| {
-            let cell = grid.read(cx).delegate().cell(row, col);
-            if let Some((_, cell)) = cell {
-                cx.write_to_clipboard(ClipboardItem::new_string(full_text(&cell)));
-            }
-        }))
-        .item(item("複製整列（TSV）", |grid, row, _, _, cx| {
-            let line = grid
-                .read(cx)
-                .delegate()
-                .shown_cells(row)
-                .map(|cells| tsv_line(&cells));
-            if let Some(line) = line {
-                cx.write_to_clipboard(ClipboardItem::new_string(line));
-            }
-        }))
+        .item(item(
+            t!("result_grid.copy_cell").into(),
+            |grid, row, col, _, cx| {
+                let cell = grid.read(cx).delegate().cell(row, col);
+                if let Some((_, cell)) = cell {
+                    cx.write_to_clipboard(ClipboardItem::new_string(full_text(&cell)));
+                }
+            },
+        ))
+        .item(item(
+            t!("result_grid.copy_row").into(),
+            |grid, row, _, _, cx| {
+                let line = grid
+                    .read(cx)
+                    .delegate()
+                    .shown_cells(row)
+                    .map(|cells| tsv_line(&cells));
+                if let Some(line) = line {
+                    cx.write_to_clipboard(ClipboardItem::new_string(line));
+                }
+            },
+        ))
 }
 
 /// A cell's whole value in a dialog, JSON indented.
@@ -505,15 +512,18 @@ pub fn show_cell(grid: &Grid, row: usize, col: usize, window: &mut Window, cx: &
             .footer(
                 DialogFooter::new()
                     .child(div().flex_1())
-                    .child(Button::new("copy-cell").outline().label("複製").on_click(
-                        move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        },
-                    ))
+                    .child(
+                        Button::new("copy-cell")
+                            .outline()
+                            .label(t!("result_grid.copy"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            }),
+                    )
                     .child(
                         Button::new("close-cell")
                             .primary()
-                            .label("關閉")
+                            .label(t!("result_grid.close"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
             )

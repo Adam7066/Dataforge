@@ -1,0 +1,99 @@
+_version: 2
+app_menu:
+  settings:
+    en: Settings…
+    zh-TW: 設定…
+  services:
+    en: Services
+    zh-TW: 服務
+  hide:
+    en: Hide Dataforge
+    zh-TW: 隱藏 Dataforge
+  hide_others:
+    en: Hide Others
+    zh-TW: 隱藏其他
+  show_all:
+    en: Show All
+    zh-TW: 全部顯示
+  quit:
+    en: Quit Dataforge
+    zh-TW: 結束 Dataforge
+  file:
+    menu:
+      en: File
+      zh-TW: 檔案
+    new_connection:
+      en: New Connection…
+      zh-TW: 新增連線…
+    new_folder:
+      en: New Folder…
+      zh-TW: 新增資料夾…
+    new_query:
+      en: New Query
+      zh-TW: 新查詢
+    save_query:
+      en: Save Query
+      zh-TW: 儲存查詢
+    close_tab:
+      en: Close Tab
+      zh-TW: 關閉分頁
+  edit:
+    menu:
+      en: Edit
+      zh-TW: 編輯
+    undo:
+      en: Undo
+      zh-TW: 復原
+    redo:
+      en: Redo
+      zh-TW: 重做
+    cut:
+      en: Cut
+      zh-TW: 剪下
+    copy:
+      en: Copy
+      zh-TW: 拷貝
+    paste:
+      en: Paste
+      zh-TW: 貼上
+    select_all:
+      en: Select All
+      zh-TW: 全選
+  view:
+    menu:
+      en: View
+      zh-TW: 檢視
+    command_palette:
+      en: Command Palette…
+      zh-TW: 指令面板…
+    query_history:
+      en: Query History
+      zh-TW: 查詢歷史
+    toggle_navigator:
+      en: Toggle Left Sidebar
+      zh-TW: 切換左欄
+    toggle_inspector:
+      en: Toggle Right Sidebar
+      zh-TW: 切換右欄
+    actual_size:
+      en: Actual Size
+      zh-TW: 實際大小
+    zoom_in:
+      en: Zoom In
+      zh-TW: 放大
+    zoom_out:
+      en: Zoom Out
+      zh-TW: 縮小
+  query:
+    menu:
+      en: Query
+      zh-TW: 查詢
+    run_statement:
+      en: Run Statement
+      zh-TW: 執行語句
+    run_all:
+      en: Run All
+      zh-TW: 執行全部
+    stop:
+      en: Stop
+      zh-TW: 停止

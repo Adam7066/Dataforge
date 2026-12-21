@@ -1,0 +1,26 @@
+_version: 2
+ssh:
+  invalid_alias:
+    en: "Invalid SSH host alias “%{alias}”."
+    zh-TW: "SSH 主機別名「%{alias}」無效"
+  no_local_port:
+    en: "Couldn't allocate a local port: %{error}"
+    zh-TW: "無法配置本機連接埠：%{error}"
+  not_found:
+    en: The ssh command wasn't found. Make sure OpenSSH is installed.
+    zh-TW: 找不到 ssh 指令，請確認已安裝 OpenSSH
+  spawn_failed:
+    en: "Couldn't run ssh: %{error}"
+    zh-TW: "無法執行 ssh：%{error}"
+  status_failed:
+    en: "Couldn't get the status of ssh: %{error}"
+    zh-TW: "無法取得 ssh 的狀態：%{error}"
+  timeout:
+    en: "The SSH tunnel wasn't set up within %{seconds} s (ssh %{alias})."
+    zh-TW: "SSH 通道在 %{seconds} 秒內沒有建立（ssh %{alias}）"
+  exited:
+    en: "ssh exited (%{status})"
+    zh-TW: "ssh 結束（%{status}）"
+  tunnel_failed:
+    en: "Couldn't set up the SSH tunnel (ssh %{alias}): %{detail}"
+    zh-TW: "無法建立 SSH 通道（ssh %{alias}）：%{detail}"

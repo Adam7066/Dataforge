@@ -7,6 +7,7 @@
 //! said about it plus [`PlanWarning`]s for the patterns worth a second look.
 
 use dataforge_core::DbKind;
+use rust_i18n::t;
 use serde_json::{Map, Value};
 
 /// How a plan is obtained.
@@ -323,11 +324,11 @@ pub(crate) fn parse_postgres(raw: &str, analyzed: bool) -> Result<Plan, String> 
         .as_array()
         .and_then(|plans| plans.first())
         .and_then(Value::as_object)
-        .ok_or("不是預期的 JSON 格式")?;
+        .ok_or_else(|| t!("plan.unexpected_json").into_owned())?;
     let root = top
         .get("Plan")
         .and_then(Value::as_object)
-        .ok_or("找不到 Plan")?;
+        .ok_or_else(|| t!("plan.missing", name = "Plan").into_owned())?;
     Ok(Plan {
         roots: vec![pg_node(root, analyzed, false)],
         analyzed,
@@ -611,7 +612,7 @@ pub(crate) fn parse_mysql_tree(raw: &str, analyzed: bool) -> Result<Plan, String
         steps.push((depth, mysql_tree_node(step, analyzed)));
     }
     if steps.is_empty() {
-        return Err("找不到查詢計畫的步驟".into());
+        return Err(t!("plan.no_steps").into_owned());
     }
 
     fn build(
@@ -772,11 +773,13 @@ fn mysql_tree_warnings(node: &mut PlanNode, under_limit: bool) {
 /// details. Measured times are MariaDB's `r_*` fields.
 pub(crate) fn parse_mysql_json(raw: &str, analyzed: bool) -> Result<Plan, String> {
     let value: Value = serde_json::from_str(raw).map_err(|err| err.to_string())?;
-    let top = value.as_object().ok_or("不是預期的 JSON 格式")?;
+    let top = value
+        .as_object()
+        .ok_or_else(|| t!("plan.unexpected_json").into_owned())?;
     let block = top
         .get("query_block")
         .and_then(Value::as_object)
-        .ok_or("找不到 query_block")?;
+        .ok_or_else(|| t!("plan.missing", name = "query_block").into_owned())?;
     let root = json_step("query_block", block, analyzed, false);
     let planning_ms = top
         .get("query_optimization")

@@ -20,6 +20,7 @@ thiserror.workspace = true
 futures-util.workspace = true
 # Postgres prints query plans as JSON.
 serde_json.workspace = true
+rust-i18n.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

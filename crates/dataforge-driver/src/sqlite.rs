@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use dataforge_core::{ConnectionConfig, DbKind};
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, Statement, types::ValueRef};
+use rust_i18n::t;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::model::{
@@ -94,17 +95,13 @@ pub fn create_database(path: &Path) -> Result<(), DriverError> {
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             return open(path, true).map(drop).map_err(|_| {
-                DriverError::Sqlite(format!(
-                    "{} 已存在且不是 SQLite 資料庫，請換一個檔名",
-                    path.display()
-                ))
+                DriverError::Sqlite(t!("sqlite.not_a_database", path = path.display()).into_owned())
             });
         }
         Err(err) => {
-            return Err(DriverError::Sqlite(format!(
-                "無法建立 {}：{err}",
-                path.display()
-            )));
+            return Err(DriverError::Sqlite(
+                t!("sqlite.create_failed", path = path.display(), error = err).into_owned(),
+            ));
         }
     }
     // Write the header, so the file reads as a database everywhere and not
@@ -124,10 +121,9 @@ pub fn create_database(path: &Path) -> Result<(), DriverError> {
 /// database wherever a path is mistyped.
 fn open(path: &Path, read_only: bool) -> Result<Connection, DriverError> {
     if !path.is_file() {
-        return Err(DriverError::Sqlite(format!(
-            "找不到資料庫檔案：{}",
-            path.display()
-        )));
+        return Err(DriverError::Sqlite(
+            t!("sqlite.file_not_found", path = path.display()).into_owned(),
+        ));
     }
     let access = if read_only {
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -152,7 +148,7 @@ impl Session {
     pub(crate) async fn connect(config: &ConnectionConfig) -> Result<Self, DriverError> {
         let path = PathBuf::from(config.host.trim());
         if path.as_os_str().is_empty() {
-            return Err(DriverError::Sqlite("請選擇資料庫檔案".into()));
+            return Err(DriverError::Sqlite(t!("sqlite.choose_file").into_owned()));
         }
         let meta = tokio::task::spawn_blocking({
             let path = path.clone();
@@ -556,8 +552,11 @@ fn structure(conn: &Connection, table: &TableRef) -> Result<TableStructure, Driv
         .query_map([name], |row| Ok((row.get(0)?, row.get(1)?)))?
         .next()
         .transpose()?;
-    let (kind, create) =
-        found.ok_or_else(|| DriverError::Sqlite(format!("找不到資料表 {schema}.{name}")))?;
+    let (kind, create) = found.ok_or_else(|| {
+        DriverError::Sqlite(
+            t!("sqlite.table_not_found", table = format!("{schema}.{name}")).into_owned(),
+        )
+    })?;
     let kind = table_kind(&kind);
     let autoincrement = create
         .as_deref()
@@ -638,7 +637,7 @@ fn structure(conn: &Connection, table: &TableRef) -> Result<TableStructure, Driv
             .query_map([index.as_str(), schema], |row| {
                 row.get::<_, Option<String>>(0)
             })?
-            .map(|column| column.map(|c| c.unwrap_or_else(|| "(運算式)".to_owned())))
+            .map(|column| column.map(|c| c.unwrap_or_else(|| t!("sqlite.expression").into_owned())))
             .collect::<Result<_, _>>()?;
         indexes.push(IndexInfo {
             primary: origin == "pk",
@@ -752,7 +751,7 @@ mod tests {
         let notes = dir.path().join("notes.txt");
         std::fs::write(&notes, "not a database, and long enough to have no header").unwrap();
         let err = create_database(&notes).unwrap_err().to_string();
-        assert!(err.contains("不是 SQLite 資料庫"), "{err}");
+        assert!(err.contains("isn't a SQLite database"), "{err}");
         assert_eq!(
             std::fs::read_to_string(&notes).unwrap(),
             "not a database, and long enough to have no header"

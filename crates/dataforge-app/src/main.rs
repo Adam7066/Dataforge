@@ -3,7 +3,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use gpui_kit::*;
+use rust_i18n::t;
 use tracing_subscriber::EnvFilter;
+
+// The same tables as the library's, for the text made here.
+rust_i18n::i18n!("locales", fallback = "en");
 
 use std::sync::Arc;
 
@@ -19,6 +23,8 @@ fn main() {
         .init();
     runtime::init();
     let (store, store_error) = open_store();
+    // Before any text is made, the components' own included.
+    settings::saved_language(&store).apply();
     let secrets = secret_store();
 
     gpui_kit::application()
@@ -27,8 +33,6 @@ fn main() {
             gpui_kit::init(cx);
             #[cfg(target_os = "macos")]
             set_dock_icon();
-            // The components' own text (sort buttons, dialog buttons, …).
-            gpui_kit::component::set_locale("zh-TW");
             workspace::init(cx);
             app_menu::init(cx);
             settings::init(cx);
@@ -57,8 +61,8 @@ fn main() {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 if let Some(err) = store_error {
                     window.push_notification(
-                        Notification::error(format!("{err}。這次的變更不會被保存。"))
-                            .title("無法開啟本機資料庫")
+                        Notification::error(t!("main.store_error.message", error = err))
+                            .title(t!("main.store_error.title"))
                             .autohide(false),
                         cx,
                     );

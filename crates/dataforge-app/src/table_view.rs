@@ -29,6 +29,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::catalog::{Catalog, Fetch};
 use crate::completion;
@@ -113,11 +114,11 @@ impl TableView {
             view.update(cx, |view, cx| view.set_sort(sort, window, cx))
                 .ok();
         });
-        let mut rows = ResultRows::new(Sorting::Server(on_sort), "沒有符合的資料");
+        let mut rows = ResultRows::new(Sorting::Server(on_sort), t!("table_view.no_matching_rows"));
         rows.set_loading(true);
         let grid = result_grid::new_grid(rows, window, cx);
         let cells = result_grid::show_details_on_double_click(&grid, window, cx);
-        let editor = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+        let editor = |placeholder: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language("sql")
@@ -125,8 +126,8 @@ impl TableView {
                     .placeholder(placeholder)
             })
         };
-        let filter = editor("例如 id > 100 AND status = 'paid'", window, cx);
-        let order = editor("例如 created_at DESC, id", window, cx);
+        let filter = editor(t!("table_view.filter_placeholder").into(), window, cx);
+        let order = editor(t!("table_view.order_placeholder").into(), window, cx);
         // Both complete this table's columns, with no FROM to name it.
         for editor in [&filter, &order] {
             let catalog_for_target = catalog.clone();
@@ -150,7 +151,7 @@ impl TableView {
         }
         let column_search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("搜尋欄位")
+                .placeholder(t!("table_view.search_columns"))
                 .clean_on_escape()
         });
         let searched = cx.subscribe(&column_search, |_, _, event, cx| {
@@ -207,7 +208,7 @@ impl TableView {
     /// Fetch the current page again.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.catalog.read(cx).session(self.connection).cloned() else {
-            self.state = PageState::Failed("連線已中斷，請在左欄重新連線".into());
+            self.state = PageState::Failed(t!("table_view.disconnected").into());
             cx.notify();
             return;
         };
@@ -251,7 +252,7 @@ impl TableView {
                         PageState::Loaded { rows, elapsed }
                     }
                     Ok(Err(err)) => PageState::Failed(err.to_string().into()),
-                    Err(err) => PageState::Failed(format!("查詢工作中斷：{err}").into()),
+                    Err(err) => PageState::Failed(t!("table_view.job_failed", error = err).into()),
                 };
                 cx.notify();
             })
@@ -469,9 +470,9 @@ impl TableView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let conditions = if self.conditions_applied() {
-            "篩選與排序（已套用）"
+            t!("table_view.conditions_applied")
         } else {
-            "篩選與排序"
+            t!("table_view.conditions")
         };
         h_flex()
             .gap_1()
@@ -486,7 +487,7 @@ impl TableView {
                     .icon(IconName::Funnel)
                     .label(conditions)
                     .selected(self.show_conditions)
-                    .tooltip("以 WHERE 篩選、以 ORDER BY 排序")
+                    .tooltip(t!("table_view.conditions_tooltip"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_conditions(window, cx)),
                     ),
@@ -496,9 +497,9 @@ impl TableView {
                     .ghost()
                     .small()
                     .icon(IconName::Columns3)
-                    .label("欄位")
+                    .label(t!("table_view.columns"))
                     .selected(self.show_columns)
-                    .tooltip("選擇要顯示的欄位")
+                    .tooltip(t!("table_view.columns_tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_columns(cx))),
             )
             .child(div().flex_1())
@@ -507,7 +508,7 @@ impl TableView {
                     .ghost()
                     .small()
                     .icon(IconName::RefreshCw)
-                    .tooltip("重新整理")
+                    .tooltip(t!("table_view.refresh"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
     }
@@ -515,7 +516,7 @@ impl TableView {
     /// One condition editor under a header naming its clause.
     fn render_condition(
         &self,
-        title: &'static str,
+        title: SharedString,
         editor: &Entity<EditorState>,
         actions: Option<AnyElement>,
         cx: &mut Context<Self>,
@@ -533,7 +534,7 @@ impl TableView {
                     .bg(cx.theme().muted)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(title)
+                    .child(title.clone())
                     .child(div().flex_1())
                     .children(actions),
             )
@@ -560,7 +561,7 @@ impl TableView {
                 Button::new("table-clear-conditions")
                     .ghost()
                     .xsmall()
-                    .label("清除")
+                    .label(t!("table_view.clear"))
                     .disabled(!self.conditions_applied())
                     .on_click(cx.listener(|this, _, window, cx| this.clear_conditions(window, cx))),
             )
@@ -568,8 +569,8 @@ impl TableView {
                 Button::new("table-apply-conditions")
                     .primary()
                     .xsmall()
-                    .label("套用")
-                    .tooltip("套用篩選與排序（⌘↩）")
+                    .label(t!("table_view.apply"))
+                    .tooltip(t!("table_view.apply_tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| this.apply_conditions(cx))),
             )
             .into_any_element()
@@ -586,9 +587,9 @@ impl TableView {
                 PageState::Loading => h_flex()
                     .gap_1()
                     .child(Spinner::new().xsmall())
-                    .child("載入欄位…")
+                    .child(t!("table_view.loading_columns"))
                     .into_any_element(),
-                _ => div().child("沒有欄位").into_any_element(),
+                _ => div().child(t!("table_view.no_columns")).into_any_element(),
             };
             return panel
                 .child(div().p_2().text_xs().text_color(muted).child(status))
@@ -605,7 +606,7 @@ impl TableView {
             .child(
                 Checkbox::new("table-columns-all")
                     .small()
-                    .label("全部欄位")
+                    .label(SharedString::from(t!("table_view.all_columns")))
                     .checked(shown == all)
                     .indeterminate(shown > 0 && shown < all)
                     .on_click({
@@ -683,7 +684,7 @@ impl TableView {
                                         .px_2()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child("沒有符合的欄位"),
+                                        .child(t!("table_view.no_matching_columns")),
                                 )
                             }),
                     ),
@@ -710,18 +711,20 @@ impl TableView {
         let size = self.page_size;
         let offset = self.page * size;
         let (range, rows, elapsed): (SharedString, usize, Option<Duration>) = match &self.state {
-            PageState::Loaded { rows: 0, elapsed } => ("沒有符合的資料".into(), 0, Some(*elapsed)),
+            PageState::Loaded { rows: 0, elapsed } => {
+                (t!("table_view.no_matching_rows").into(), 0, Some(*elapsed))
+            }
             PageState::Loaded { rows, elapsed } => (
-                format!(
-                    "第 {}–{} 列",
-                    group_digits(offset + 1),
-                    group_digits(offset + *rows as u64)
+                t!(
+                    "table_view.row_range",
+                    first = group_digits(offset + 1),
+                    last = group_digits(offset + *rows as u64)
                 )
                 .into(),
                 *rows,
                 Some(*elapsed),
             ),
-            PageState::Loading => ("載入中…".into(), 0, None),
+            PageState::Loading => (t!("table_view.loading").into(), 0, None),
             PageState::Failed(_) => ("".into(), 0, None),
         };
         let pages = self.page_count();
@@ -734,30 +737,37 @@ impl TableView {
         // can be off. Counting exactly runs COUNT(*), which scans the table.
         let total = match &self.total {
             Total::Exact(n) => div()
-                .child(format!("共 {} 列", group_digits(*n)))
+                .child(if *n == 1 {
+                    t!("table_view.total_one")
+                } else {
+                    t!("table_view.total", count = group_digits(*n))
+                })
                 .into_any_element(),
             Total::Counting => h_flex()
                 .gap_1()
                 .child(Spinner::new().xsmall())
-                .child("計算中…")
+                .child(t!("table_view.counting"))
                 .into_any_element(),
             Total::Failed(err) => div()
                 .text_color(cx.theme().danger)
                 .truncate()
-                .child(format!("無法計算總數：{err}"))
+                .child(t!("table_view.count_failed", error = err))
                 .into_any_element(),
             Total::Unknown => h_flex()
                 .gap_1()
-                .children(
-                    self.estimate(cx)
-                        .map(|n| format!("約 {} 列", group_digits(n))),
-                )
+                .children(self.estimate(cx).map(|n| {
+                    if n == 1 {
+                        t!("table_view.estimate_one")
+                    } else {
+                        t!("table_view.estimate", count = group_digits(n))
+                    }
+                }))
                 .child(
                     Button::new("table-count")
                         .ghost()
                         .xsmall()
-                        .label("精確計數")
-                        .tooltip("執行 COUNT(*) 取得精確列數與總頁數；資料量大時可能較慢")
+                        .label(t!("table_view.exact_count"))
+                        .tooltip(t!("table_view.exact_count_tooltip"))
                         .on_click(cx.listener(|this, _, _, cx| this.count(cx))),
                 )
                 .into_any_element(),
@@ -765,12 +775,12 @@ impl TableView {
 
         let view = cx.entity().downgrade();
         let page_label = match pages {
-            Some(pages) => format!(
-                "第 {} / {} 頁",
-                group_digits(self.page + 1),
-                group_digits(pages)
+            Some(pages) => t!(
+                "table_view.page_of",
+                page = group_digits(self.page + 1),
+                pages = group_digits(pages)
             ),
-            None => format!("第 {} 頁", group_digits(self.page + 1)),
+            None => t!("table_view.page", page = group_digits(self.page + 1)),
         };
 
         h_flex()
@@ -801,18 +811,21 @@ impl TableView {
                 Button::new("table-page-size")
                     .ghost()
                     .xsmall()
-                    .label(format!("每頁 {} 列", group_digits(size)))
+                    .label(t!("table_view.page_size", count = group_digits(size)))
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
                         for option in PAGE_SIZES {
                             let view = view.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(format!("{} 列", group_digits(option)))
-                                    .checked(option == size)
-                                    .on_click(move |_, _, cx| {
-                                        view.update(cx, |view, cx| view.set_page_size(option, cx))
-                                            .ok();
-                                    }),
+                                PopupMenuItem::new(t!(
+                                    "table_view.page_size_option",
+                                    count = group_digits(option)
+                                ))
+                                .checked(option == size)
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |view, cx| view.set_page_size(option, cx))
+                                        .ok();
+                                }),
                             );
                         }
                         menu
@@ -826,7 +839,7 @@ impl TableView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronFirst)
-                            .tooltip("第一頁")
+                            .tooltip(t!("table_view.first_page"))
                             .disabled(self.page == 0)
                             .on_click(cx.listener(|this, _, _, cx| this.go_to_page(0, cx))),
                     )
@@ -835,7 +848,7 @@ impl TableView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronLeft)
-                            .tooltip("上一頁")
+                            .tooltip(t!("table_view.previous_page"))
                             .disabled(self.page == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let page = this.page.saturating_sub(1);
@@ -848,7 +861,7 @@ impl TableView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronRight)
-                            .tooltip("下一頁")
+                            .tooltip(t!("table_view.next_page"))
                             .disabled(!has_next)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let page = this.page + 1;
@@ -861,9 +874,9 @@ impl TableView {
                             .xsmall()
                             .icon(IconName::ChevronLast)
                             .tooltip(if pages.is_some() {
-                                "最後一頁"
+                                t!("table_view.last_page")
                             } else {
-                                "最後一頁（需先精確計數）"
+                                t!("table_view.last_page_uncounted")
                             })
                             .disabled(pages.is_none_or(|pages| self.page + 1 >= pages))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -886,7 +899,11 @@ impl Render for TableView {
                 .p_4()
                 .gap_2()
                 .text_sm()
-                .child(div().text_color(cx.theme().danger).child("無法載入資料"))
+                .child(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(t!("table_view.load_failed")),
+                )
                 .child(div().child(err.clone()))
                 .into_any_element(),
             _ if all > 0 && shown == 0 => div()
@@ -895,7 +912,7 @@ impl Render for TableView {
                 .p_4()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("沒有勾選任何欄位，請在左側選擇要顯示的欄位")
+                .child(t!("table_view.no_columns_checked"))
                 .into_any_element(),
             _ => DataTable::new(&self.grid)
                 .stripe(true)
@@ -903,8 +920,14 @@ impl Render for TableView {
                 .into_any_element(),
         };
         let actions = self.render_condition_actions(cx);
-        let filter = self.render_condition("篩選（WHERE）", &self.filter, Some(actions), cx);
-        let order = self.render_condition("排序（ORDER BY）", &self.order, None, cx);
+        let filter = self.render_condition(
+            t!("table_view.filter_title").into(),
+            &self.filter,
+            Some(actions),
+            cx,
+        );
+        let order =
+            self.render_condition(t!("table_view.order_title").into(), &self.order, None, cx);
         let columns = self.render_columns(cx);
         let data = match &self.columns_split {
             Some(split) => h_resizable("table-columns-split")

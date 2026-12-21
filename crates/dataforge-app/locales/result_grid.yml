@@ -1,0 +1,17 @@
+_version: 2
+result_grid:
+  view_cell:
+    en: View Full Value
+    zh-TW: 檢視完整內容
+  copy_cell:
+    en: Copy Cell
+    zh-TW: 複製儲存格
+  copy_row:
+    en: Copy Row (TSV)
+    zh-TW: 複製整列（TSV）
+  copy:
+    en: Copy
+    zh-TW: 複製
+  close:
+    en: Close
+    zh-TW: 關閉

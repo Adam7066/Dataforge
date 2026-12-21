@@ -35,6 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::catalog::{Catalog, Children, Load, NodeKey};
 use crate::connections::Connections;
@@ -257,7 +258,7 @@ impl<'a> Builder<'a> {
                     if children.is_empty() {
                         let empty = child_id(&id, '!', "");
                         self.add(&empty, Row::Status(Status::Empty), None);
-                        children.push(TreeItem::new(empty, "（空）").disabled(true));
+                        children.push(TreeItem::new(empty, t!("navigator.empty")).disabled(true));
                     }
                     let expanded = self.is_expanded(&id, true);
                     TreeItem::new(id, folder.name.clone())
@@ -275,7 +276,12 @@ impl<'a> Builder<'a> {
             .filter(|query| query.connection.is_none())
             .collect();
         if !orphans.is_empty() {
-            let item = self.queries_folder(&"orphans".into(), "未指定連線的查詢", &orphans, None);
+            let item = self.queries_folder(
+                &"orphans".into(),
+                &t!("navigator.orphan_queries"),
+                &orphans,
+                None,
+            );
             self.out.items.push(item);
         }
         self.out
@@ -388,7 +394,12 @@ impl<'a> Builder<'a> {
             .filter(|query| query.connection == Some(config.id))
             .collect();
         if !queries.is_empty() {
-            children.push(self.queries_folder(&id, "查詢", &queries, Some(scope.clone())));
+            children.push(self.queries_folder(
+                &id,
+                &t!("navigator.queries"),
+                &queries,
+                Some(scope.clone()),
+            ));
         }
         item.children(children)
     }
@@ -495,19 +506,27 @@ impl<'a> Builder<'a> {
             .filter(|table| filter.is_empty() || table.name.to_lowercase().contains(filter))
             .partition(|table| table.kind == TableKind::Table);
         if filter.is_empty() {
-            let mut folders = vec![self.folder(parent, 'T', "資料表", &tables, true, scope)];
+            let mut folders =
+                vec![self.folder(parent, 'T', &t!("navigator.tables"), &tables, true, scope)];
             if !views.is_empty() {
-                folders.push(self.folder(parent, 'V', "檢視", &views, false, scope));
+                folders.push(self.folder(
+                    parent,
+                    'V',
+                    &t!("navigator.views"),
+                    &views,
+                    false,
+                    scope,
+                ));
             }
             return folders;
         }
         // Searching: only folders with matches, open so the matches show.
         let mut folders = Vec::new();
         if !tables.is_empty() {
-            folders.push(self.folder(parent, 'T', "資料表", &tables, true, scope));
+            folders.push(self.folder(parent, 'T', &t!("navigator.tables"), &tables, true, scope));
         }
         if !views.is_empty() {
-            folders.push(self.folder(parent, 'V', "檢視", &views, true, scope));
+            folders.push(self.folder(parent, 'V', &t!("navigator.views"), &views, true, scope));
         }
         if folders.is_empty() {
             folders.push(self.status(parent, Status::NoMatch, scope));
@@ -554,10 +573,10 @@ impl<'a> Builder<'a> {
     fn status(&mut self, parent: &SharedString, status: Status, scope: &Selection) -> TreeItem {
         let id = child_id(parent, '!', "");
         let label = match &status {
-            Status::Loading => SharedString::from("載入中…"),
+            Status::Loading => SharedString::from(t!("navigator.loading")),
             Status::Failed(err) => err.clone(),
-            Status::Empty => "（空）".into(),
-            Status::NoMatch => "沒有符合的資料表".into(),
+            Status::Empty => t!("navigator.empty").into(),
+            Status::NoMatch => t!("navigator.no_match").into(),
         };
         self.add(&id, Row::Status(status), Some(scope.clone()));
         TreeItem::new(id, label).disabled(true)
@@ -715,7 +734,8 @@ impl Navigator {
         let saved = cx.observe(&connections, |this, _, cx| this.rebuild(cx));
         let loaded = cx.observe(&catalog, |this, _, cx| this.rebuild(cx));
         let queries = cx.observe(&saved_queries, |this, _, cx| this.rebuild(cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜尋資料表"));
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t!("navigator.search_placeholder")));
         let searched = cx.subscribe(&search, |this, search, event, cx| {
             if matches!(event, InputEvent::Change) {
                 let filter = search.read(cx).value().trim().to_lowercase();
@@ -932,7 +952,8 @@ impl Navigator {
             if let Err(err) = attempt.await {
                 cx.update(|window, cx| {
                     window.push_notification(
-                        Notification::error(err).title(format!("無法連線到「{}」", config.name)),
+                        Notification::error(err)
+                            .title(t!("navigator.connect_failed", name = config.name)),
                         cx,
                     )
                 })
@@ -999,8 +1020,10 @@ impl Navigator {
         cx.spawn_in(window, async move |_, cx| {
             if let Err(err) = task.await {
                 cx.update(|window, cx| {
-                    window
-                        .push_notification(Notification::error(err).title("無法調整連線的位置"), cx)
+                    window.push_notification(
+                        Notification::error(err).title(t!("navigator.arrange_failed")),
+                        cx,
+                    )
                 })
                 .ok();
             }
@@ -1012,7 +1035,7 @@ impl Navigator {
     pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         saved_queries::ask_folder_name(
-            "新增資料夾",
+            t!("navigator.new_folder_title"),
             "",
             window,
             cx,
@@ -1050,7 +1073,7 @@ impl Navigator {
         };
         let this = cx.entity().downgrade();
         saved_queries::ask_folder_name(
-            "重新命名資料夾",
+            t!("navigator.rename_folder_title"),
             current,
             window,
             cx,
@@ -1219,17 +1242,23 @@ impl Navigator {
         let target = cx.entity().downgrade();
         move |menu, _, _| {
             let (new_connection, new_folder) = (target.clone(), target.clone());
-            menu.item(PopupMenuItem::new("新增連線…").on_click(move |_, _, cx| {
-                new_connection
-                    .update(cx, |_, cx| cx.emit(NavigatorEvent::NewConnection(None)))
-                    .ok();
-            }))
+            menu.item(
+                PopupMenuItem::new(t!("navigator.menu.new_connection")).on_click(
+                    move |_, _, cx| {
+                        new_connection
+                            .update(cx, |_, cx| cx.emit(NavigatorEvent::NewConnection(None)))
+                            .ok();
+                    },
+                ),
+            )
             .item(
-                PopupMenuItem::new("新增資料夾…").on_click(move |_, window, cx| {
-                    new_folder
-                        .update(cx, |this, cx| this.new_folder(window, cx))
-                        .ok();
-                }),
+                PopupMenuItem::new(t!("navigator.menu.new_folder")).on_click(
+                    move |_, window, cx| {
+                        new_folder
+                            .update(cx, |this, cx| this.new_folder(window, cx))
+                            .ok();
+                    },
+                ),
             )
         }
     }
@@ -1237,9 +1266,9 @@ impl Navigator {
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let connections = self.connections.read(cx);
         let message: SharedString = match (connections.is_loaded(), connections.load_error()) {
-            (false, _) => "載入中…".into(),
-            (true, Some(err)) => format!("無法讀取連線：{err}").into(),
-            (true, None) => "還沒有連線".into(),
+            (false, _) => t!("navigator.loading").into(),
+            (true, Some(err)) => t!("navigator.load_connections_failed", error = err).into(),
+            (true, None) => t!("navigator.no_connections").into(),
         };
         v_flex()
             .size_full()
@@ -1255,7 +1284,7 @@ impl Navigator {
                     .small()
                     .outline()
                     .icon(IconName::Plus)
-                    .label("新增連線")
+                    .label(t!("navigator.new_connection"))
                     .on_click(
                         cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::NewConnection(None))),
                     ),
@@ -1475,7 +1504,7 @@ impl Navigator {
             let item_id = entry.item().id.clone();
             // Acting on a row from its menu selects it first, as a click
             // would, so the highlight and the inspector follow.
-            let action = move |label: &'static str, run: MenuAction| {
+            let action = move |label: SharedString, run: MenuAction| {
                 let target = target.clone();
                 let item_id = item_id.clone();
                 PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -1494,7 +1523,7 @@ impl Navigator {
             };
             let new_query = node.scope.clone().map(|scope| {
                 action(
-                    "新查詢",
+                    t!("navigator.menu.new_query").into(),
                     Box::new(move |_, _, cx| cx.emit(NavigatorEvent::NewQuery(scope.clone()))),
                 )
             });
@@ -1508,16 +1537,16 @@ impl Navigator {
                     let menu = menu.separator();
                     let menu = if connected(id) {
                         menu.item(action(
-                            "重新整理",
+                            t!("navigator.menu.refresh").into(),
                             Box::new(move |this, _, cx| this.refresh(NodeKey::Connection(id), cx)),
                         ))
                         .item(action(
-                            "中斷連線",
+                            t!("navigator.menu.disconnect").into(),
                             Box::new(move |this, _, cx| this.close_connection(id, cx)),
                         ))
                     } else {
                         menu.item(action(
-                            "連線",
+                            t!("navigator.menu.connect").into(),
                             Box::new(move |this, window, cx| this.open_connection(id, window, cx)),
                         ))
                     };
@@ -1531,27 +1560,39 @@ impl Navigator {
                         )
                     };
                     menu.separator()
-                        .item(action("編輯…", emit(NavigatorEvent::Edit)))
-                        .item(action("複製", emit(NavigatorEvent::Duplicate)))
+                        .item(action(
+                            t!("navigator.menu.edit").into(),
+                            emit(NavigatorEvent::Edit),
+                        ))
+                        .item(action(
+                            t!("navigator.menu.duplicate").into(),
+                            emit(NavigatorEvent::Duplicate),
+                        ))
                         .separator()
-                        .item(action("刪除…", emit(NavigatorEvent::Delete)).danger())
+                        .item(
+                            action(
+                                t!("navigator.menu.delete").into(),
+                                emit(NavigatorEvent::Delete),
+                            )
+                            .danger(),
+                        )
                 }
                 Row::ConnectionFolder(folder) => {
                     let folder = *folder;
                     menu.item(action(
-                        "新增連線…",
+                        t!("navigator.menu.new_connection").into(),
                         Box::new(move |_, _, cx| {
                             cx.emit(NavigatorEvent::NewConnection(Some(folder)))
                         }),
                     ))
                     .separator()
                     .item(action(
-                        "重新命名…",
+                        t!("navigator.menu.rename").into(),
                         Box::new(move |this, window, cx| this.rename_folder(folder, window, cx)),
                     ))
                     .separator()
                     .item(action(
-                        "刪除資料夾",
+                        t!("navigator.menu.delete_folder").into(),
                         Box::new(move |this, window, cx| {
                             this.arrange(|layout| layout.delete_folder(folder), window, cx)
                         }),
@@ -1562,7 +1603,7 @@ impl Navigator {
                 {
                     let key = key.clone();
                     menu.separator().item(action(
-                        "重新整理",
+                        t!("navigator.menu.refresh").into(),
                         Box::new(move |this, _, cx| this.refresh(key.clone(), cx)),
                     ))
                 }
@@ -1571,16 +1612,18 @@ impl Navigator {
                     let scope = node.scope.clone();
                     menu.separator()
                         .item(action(
-                            "開啟資料",
+                            t!("navigator.menu.open_data").into(),
                             Box::new(move |_, _, cx| {
                                 if let Some(scope) = scope.clone() {
                                     cx.emit(NavigatorEvent::OpenTable(scope))
                                 }
                             }),
                         ))
-                        .item(PopupMenuItem::new("複製名稱").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
-                        }))
+                        .item(PopupMenuItem::new(t!("navigator.menu.copy_name")).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
+                            },
+                        ))
                 }
                 Row::SavedQuery(id) => {
                     let id = *id;
@@ -1594,16 +1637,31 @@ impl Navigator {
                         )
                     };
                     menu.separator()
-                        .item(action("開啟", emit(NavigatorEvent::OpenQuery)))
-                        .item(action("重新命名…", emit(NavigatorEvent::RenameQuery)))
-                        .item(action("移到資料夾…", emit(NavigatorEvent::MoveQuery)))
+                        .item(action(
+                            t!("navigator.menu.open").into(),
+                            emit(NavigatorEvent::OpenQuery),
+                        ))
+                        .item(action(
+                            t!("navigator.menu.rename").into(),
+                            emit(NavigatorEvent::RenameQuery),
+                        ))
+                        .item(action(
+                            t!("navigator.menu.move_to_folder").into(),
+                            emit(NavigatorEvent::MoveQuery),
+                        ))
                         .separator()
-                        .item(action("刪除…", emit(NavigatorEvent::DeleteQuery)).danger())
+                        .item(
+                            action(
+                                t!("navigator.menu.delete").into(),
+                                emit(NavigatorEvent::DeleteQuery),
+                            )
+                            .danger(),
+                        )
                 }
                 Row::QueryFolder { connection, name } => {
                     let (connection, name) = (*connection, name.clone());
                     menu.item(action(
-                        "重新命名資料夾…",
+                        t!("navigator.menu.rename_folder").into(),
                         Box::new(move |_, _, cx| {
                             cx.emit(NavigatorEvent::RenameQueryFolder {
                                 connection,
@@ -1773,7 +1831,7 @@ mod tests {
         let built = build_in(&layout, &configs, &[], &HashMap::new(), &HashMap::new());
         assert_eq!(labels(&built.items), ["a", "empty", "b", "prod"]);
         assert_eq!(labels(&built.items[3].children), ["d", "c"]);
-        assert_eq!(labels(&built.items[1].children), ["（空）"]);
+        assert_eq!(labels(&built.items[1].children), ["(Empty)"]);
         assert!(matches!(
             built.nodes[&built.items[3].id].row,
             Row::ConnectionFolder(id) if id == prod
@@ -1826,7 +1884,7 @@ mod tests {
         assert!(databases[0].is_expanded() && !databases[1].is_expanded());
         assert_eq!(labels(&databases[0].children), ["analytics", "public"]);
         let public = &databases[0].children[1];
-        assert_eq!(labels(&public.children), ["載入中…"]);
+        assert_eq!(labels(&public.children), ["Loading…"]);
         assert_eq!(built.to_load, std::slice::from_ref(&public_key));
 
         loads.insert(
@@ -1844,7 +1902,7 @@ mod tests {
         );
         let built = build(&[config], &loads, &expanded);
         let public = &built.items[0].children[0].children[1];
-        assert_eq!(labels(&public.children), ["資料表 (1)", "檢視 (1)"]);
+        assert_eq!(labels(&public.children), ["Tables (1)", "Views (1)"]);
         assert_eq!(labels(&public.children[0].children), ["users"]);
         assert!(built.to_load.is_empty());
 
@@ -1895,9 +1953,12 @@ mod tests {
         let expanded = HashMap::from([(conn.clone(), true), (folder.clone(), true)]);
         let built = build_with(&[config], &[mine.clone(), orphan], &loads, &expanded);
 
-        assert_eq!(labels(&built.items), ["pg", "未指定連線的查詢 (1)"]);
+        assert_eq!(
+            labels(&built.items),
+            ["pg", "Queries Without a Connection (1)"]
+        );
         let children = &built.items[0].children;
-        assert_eq!(labels(children), ["app", "查詢 (1)"]);
+        assert_eq!(labels(children), ["app", "Queries (1)"]);
         let saved = &children[1].children[0];
         assert_eq!(saved.label.as_ref(), "daily");
         let node = &built.nodes[&saved.id];
@@ -1951,7 +2012,7 @@ mod tests {
 
         let built = search("order");
         let shop = &built.items[0].children[0];
-        assert_eq!(labels(&shop.children), ["資料表 (1)", "檢視 (1)"]);
+        assert_eq!(labels(&shop.children), ["Tables (1)", "Views (1)"]);
         assert!(shop.children.iter().all(|folder| folder.is_expanded()));
         assert_eq!(labels(&shop.children[0].children), ["Orders"]);
         assert_eq!(labels(&shop.children[1].children), ["order_totals"]);
@@ -1959,12 +2020,12 @@ mod tests {
         let built = search("nothing");
         assert_eq!(
             labels(&built.items[0].children[0].children),
-            ["沒有符合的資料表"]
+            ["No matching tables"]
         );
 
         let built = search("");
         let shop = &built.items[0].children[0];
-        assert_eq!(labels(&shop.children), ["資料表 (2)", "檢視 (1)"]);
+        assert_eq!(labels(&shop.children), ["Tables (2)", "Views (1)"]);
         assert!(!shop.children[1].is_expanded(), "views start closed");
     }
 
@@ -1995,7 +2056,7 @@ mod tests {
         let built = build_with(std::slice::from_ref(&config), &queries, &loads, &expanded);
 
         let all = &built.items[0].children.last().unwrap();
-        assert_eq!(all.label.as_ref(), "查詢 (4)");
+        assert_eq!(all.label.as_ref(), "Queries (4)");
         assert_eq!(labels(&all.children), ["admin (1)", "reports (2)", "loose"]);
         assert_eq!(labels(&all.children[1].children), ["daily", "weekly"]);
         assert!(matches!(

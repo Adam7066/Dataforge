@@ -1,0 +1,111 @@
+_version: 2
+workspace:
+  io_starting:
+    en: I/O starting…
+    zh-TW: I/O 啟動中…
+  io_ready:
+    en: I/O ready
+    zh-TW: I/O 就緒
+  io_error:
+    en: "I/O thread error: %{error}"
+    zh-TW: "I/O 執行緒錯誤：%{error}"
+  query_title:
+    en: "Query %{number}"
+    zh-TW: "查詢 %{number}"
+  rename_query:
+    en: Rename Query
+    zh-TW: 重新命名查詢
+  rename_query_failed:
+    en: Couldn't rename query
+    zh-TW: 無法重新命名查詢
+  move_to_folder:
+    en: Move to Folder
+    zh-TW: 移到資料夾
+  move_query_failed:
+    en: Couldn't move query
+    zh-TW: 無法移動查詢
+  rename_folder:
+    en: Rename Folder
+    zh-TW: 重新命名資料夾
+  rename_folder_failed:
+    en: Couldn't rename folder
+    zh-TW: 無法重新命名資料夾
+  delete_query:
+    title:
+      en: "Delete query “%{name}”?"
+      zh-TW: "刪除查詢「%{name}」？"
+    description:
+      en: Open tabs keep their contents but are no longer linked to this query.
+      zh-TW: 已開啟的分頁會保留內容，但不再連結到這個查詢。
+    failed:
+      en: Couldn't delete query
+      zh-TW: 無法刪除查詢
+  delete:
+    en: Delete
+    zh-TW: 刪除
+  cancel:
+    en: Cancel
+    zh-TW: 取消
+  save:
+    en: Save
+    zh-TW: 儲存
+  unsaved:
+    title_one:
+      en: "Save changes to “%{name}”?"
+      zh-TW: "要儲存「%{name}」的變更嗎？"
+    body_one:
+      en: Your changes will be lost if you don't save them.
+      zh-TW: 不儲存的話，變更會遺失。
+    title_many:
+      en: Save changes to your queries?
+      zh-TW: 要儲存查詢的變更嗎？
+    body_many:
+      en: "Changes to these queries will be lost if you don't save them:"
+      zh-TW: 不儲存的話，下列查詢的變更會遺失：
+    discard:
+      en: Don't Save
+      zh-TW: 不儲存
+  history_title:
+    en: Query History
+    zh-TW: 查詢歷史
+  connection_copy:
+    en: "%{name} copy"
+    zh-TW: "%{name} 副本"
+  delete_connection:
+    title:
+      en: "Delete connection “%{name}”?"
+      zh-TW: "刪除連線「%{name}」？"
+    description:
+      en: The connection settings and saved password will be removed.
+      zh-TW: 連線設定和儲存的密碼都會一併移除。
+    failed:
+      en: Couldn't delete connection
+      zh-TW: 無法刪除連線
+  toolbar:
+    new_connection:
+      en: New Connection
+      zh-TW: 新增連線
+    new_query:
+      en: New Query
+      zh-TW: 新查詢
+    history:
+      en: History
+      zh-TW: 歷史
+    toggle_navigator:
+      en: Toggle Left Sidebar
+      zh-TW: 切換左欄
+    toggle_inspector:
+      en: Toggle Right Sidebar
+      zh-TW: 切換右欄
+    settings:
+      en: Settings
+      zh-TW: 設定
+  no_connection:
+    en: No connection selected
+    zh-TW: 未選取連線
+  empty_hint:
+    en: Double-click a table in the left sidebar to view its data, or click “New Query” to write SQL
+    zh-TW: 在左欄雙擊資料表以檢視資料，或按「新查詢」撰寫 SQL
+  close_tab:
+    en: Close Tab
+    zh-TW: 關閉分頁

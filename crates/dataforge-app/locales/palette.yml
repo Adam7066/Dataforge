@@ -1,0 +1,37 @@
+_version: 2
+palette:
+  placeholder:
+    en: Search queries, tables, connections, or commands…
+    zh-TW: 搜尋查詢、資料表、連線或指令…
+  section:
+    queries:
+      en: Queries
+      zh-TW: 查詢
+    tables:
+      en: Tables
+      zh-TW: 資料表
+    connections:
+      en: Connections
+      zh-TW: 連線
+    commands:
+      en: Commands
+      zh-TW: 指令
+  command:
+    new_query:
+      en: New Query
+      zh-TW: 新查詢
+    new_connection:
+      en: New Connection
+      zh-TW: 新增連線
+    history:
+      en: Query History
+      zh-TW: 查詢歷史
+    toggle_navigator:
+      en: Toggle Left Sidebar
+      zh-TW: 切換左欄
+    toggle_inspector:
+      en: Toggle Right Sidebar
+      zh-TW: 切換右欄
+    settings:
+      en: Settings
+      zh-TW: 設定

@@ -1,0 +1,17 @@
+_version: 2
+catalog:
+  connection_not_found:
+    en: Connection not found
+    zh-TW: 找不到這個連線
+  connect_task_failed:
+    en: "Connection task stopped: %{error}"
+    zh-TW: "連線工作中斷：%{error}"
+  canceled:
+    en: Canceled
+    zh-TW: 已取消
+  window_closed:
+    en: Window closed
+    zh-TW: 視窗已關閉
+  load_task_failed:
+    en: "Loading task stopped: %{error}"
+    zh-TW: "載入工作中斷：%{error}"

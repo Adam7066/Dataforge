@@ -24,6 +24,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::result_grid::group_digits;
 
@@ -135,16 +136,16 @@ impl PlanView {
         let mut facts: Vec<String> = Vec::new();
         if plan.analyzed {
             if let Some(ms) = plan.execution_ms {
-                facts.push(format!("執行 {}", format_ms(ms)));
+                facts.push(t!("plan_view.execution", time = format_ms(ms)).into_owned());
             }
             if let Some(ms) = plan.planning_ms {
-                facts.push(format!("規劃 {}", format_ms(ms)));
+                facts.push(t!("plan_view.planning", time = format_ms(ms)).into_owned());
             }
         } else {
             if let Some(cost) = plan.roots.first().and_then(|root| root.est_cost) {
-                facts.push(format!("預估成本 {}", format_cost(cost)));
+                facts.push(t!("plan_view.estimated_cost", cost = format_cost(cost)).into_owned());
             }
-            facts.push("預估，未執行".into());
+            facts.push(t!("plan_view.estimated_only").into_owned());
         }
         let warnings = plan.warning_count();
         let mode = self.mode;
@@ -167,7 +168,11 @@ impl PlanView {
                                 .xsmall()
                                 .text_color(cx.theme().warning),
                         )
-                        .child(format!("{warnings} 個警示")),
+                        .child(if warnings == 1 {
+                            t!("plan_view.warning_one")
+                        } else {
+                            t!("plan_view.warnings", count = warnings)
+                        }),
                 )
             })
             .child(div().flex_1())
@@ -178,7 +183,7 @@ impl PlanView {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Copy)
-                        .label("複製")
+                        .label(t!("plan_view.copy"))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()))
                         }),
@@ -192,8 +197,8 @@ impl PlanView {
                         Mode::Tree => 0,
                         Mode::Raw => 1,
                     })
-                    .child(Tab::new().label("計畫"))
-                    .child(Tab::new().label("原始輸出"))
+                    .child(Tab::new().label(t!("plan_view.plan_tab")))
+                    .child(Tab::new().label(t!("plan_view.raw_tab")))
                     .on_click(cx.listener(|this, ix: &usize, _, cx| {
                         this.mode = if *ix == 0 { Mode::Tree } else { Mode::Raw };
                         cx.notify();
@@ -216,21 +221,23 @@ impl PlanView {
             .border_color(cx.theme().border)
             .text_xs()
             .text_color(muted)
-            .child(div().flex_1().child("步驟"))
+            .child(div().flex_1().child(t!("plan_view.step")))
             .when(columns.est_rows, |this| {
-                this.child(number_cell(Some("預估列數".into())))
+                this.child(number_cell(Some(t!("plan_view.est_rows").into_owned())))
             })
             .when(columns.actual_rows, |this| {
-                this.child(number_cell(Some("實際列數".into())))
+                this.child(number_cell(Some(t!("plan_view.actual_rows").into_owned())))
             })
             .when(columns.time, |this| {
-                this.child(number_cell(Some("自身耗時".into())))
+                this.child(number_cell(Some(t!("plan_view.self_time").into_owned())))
             })
             .when(columns.cost, |this| {
-                this.child(number_cell(Some("自身成本".into())))
+                this.child(number_cell(Some(t!("plan_view.self_cost").into_owned())))
             })
             .when(columns.share, |this| {
-                this.child(share_cell().child(div().w_full().text_right().child("佔比")))
+                this.child(
+                    share_cell().child(div().w_full().text_right().child(t!("plan_view.share"))),
+                )
             });
 
         let rows = Tree::new(&self.tree, move |_, entry, _, _, cx| {
@@ -296,7 +303,7 @@ impl PlanView {
                                         .xsmall()
                                         .flex_1()
                                         .value(share as f32)
-                                        .accessibility_label("佔比"),
+                                        .accessibility_label(t!("plan_view.share")),
                                 )
                                 .child(
                                     div()
@@ -329,29 +336,32 @@ impl PlanView {
                 .justify_center()
                 .text_sm()
                 .text_color(muted)
-                .child("選取步驟以檢視詳細資訊")
+                .child(t!("plan_view.select_step"))
                 .into_any_element();
         };
 
         let measures = [
-            ("資料表", node.relation.clone()),
-            ("索引", node.index.clone()),
-            ("預估列數", node.est_rows.map(format_rows)),
-            ("實際列數", node.actual_rows.map(format_rows)),
-            ("迴圈次數", node.loops.map(group_digits)),
-            ("自身耗時", node.self_ms().map(format_ms)),
-            ("累計耗時", node.actual_ms.map(format_ms)),
+            (t!("plan_view.table"), node.relation.clone()),
+            (t!("plan_view.index"), node.index.clone()),
+            (t!("plan_view.est_rows"), node.est_rows.map(format_rows)),
             (
-                "自身成本",
+                t!("plan_view.actual_rows"),
+                node.actual_rows.map(format_rows),
+            ),
+            (t!("plan_view.loops"), node.loops.map(group_digits)),
+            (t!("plan_view.self_time"), node.self_ms().map(format_ms)),
+            (t!("plan_view.total_time"), node.actual_ms.map(format_ms)),
+            (
+                t!("plan_view.self_cost"),
                 node.self_cost()
                     .filter(|_| !self.plan.analyzed)
                     .map(format_cost),
             ),
-            ("累計成本", node.est_cost.map(format_cost)),
+            (t!("plan_view.total_cost"), node.est_cost.map(format_cost)),
         ];
         let list = measures
             .into_iter()
-            .filter_map(|(label, value)| Some((label.to_owned(), value?)))
+            .filter_map(|(label, value)| Some((label.into_owned(), value?)))
             // The server's own words, under its own names.
             .chain(node.details.iter().cloned())
             .fold(
@@ -450,28 +460,17 @@ fn share_cell() -> Div {
 /// What a warning means and what to try, in a sentence.
 fn describe(warning: &PlanWarning) -> String {
     match warning {
-        PlanWarning::FullScan => {
-            "全表掃描：逐列讀取整張資料表。如果只需要其中一部分，可以在篩選條件的欄位上建立索引。"
-                .into()
-        }
-        PlanWarning::RowMisestimate { estimated, actual } => format!(
-            "列數估計偏差：預估 {} 列，實際 {} 列。統計資訊可能過期，可以先執行 ANALYZE 再查看計畫。",
-            format_rows(*estimated),
-            format_rows(*actual)
-        ),
-        PlanWarning::SortOnDisk => {
-            "排序寫入磁碟：要排序的資料超出 work_mem，改用暫存檔，速度較慢。".into()
-        }
-        PlanWarning::TempBTree => {
-            "使用暫存 B-tree：沒有索引能提供需要的順序，SQLite 另外排序或分組。".into()
-        }
-        PlanWarning::Filesort => {
-            "額外排序（filesort）：沒有索引能提供需要的順序，伺服器另外排序。資料量大時，可以考慮在排序欄位上建立索引。"
-                .into()
-        }
-        PlanWarning::TempTable => {
-            "使用暫存表：分組、去除重複或排序時另外建立暫存表。資料量大時可能寫入磁碟。".into()
-        }
+        PlanWarning::FullScan => t!("plan_view.warning.full_scan").into_owned(),
+        PlanWarning::RowMisestimate { estimated, actual } => t!(
+            "plan_view.warning.row_misestimate",
+            estimated = format_rows(*estimated),
+            actual = format_rows(*actual)
+        )
+        .into_owned(),
+        PlanWarning::SortOnDisk => t!("plan_view.warning.sort_on_disk").into_owned(),
+        PlanWarning::TempBTree => t!("plan_view.warning.temp_btree").into_owned(),
+        PlanWarning::Filesort => t!("plan_view.warning.filesort").into_owned(),
+        PlanWarning::TempTable => t!("plan_view.warning.temp_table").into_owned(),
     }
 }
 

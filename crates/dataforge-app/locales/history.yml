@@ -1,0 +1,35 @@
+_version: 2
+history:
+  search_placeholder:
+    en: Search SQL
+    zh-TW: 搜尋 SQL
+  rows_one:
+    en: 1 row
+    zh-TW: 1 列
+  rows:
+    en: "%{count} rows"
+    zh-TW: "%{count} 列"
+  just_now:
+    en: Just now
+    zh-TW: 剛剛
+  minute_ago:
+    en: 1 minute ago
+    zh-TW: 1 分鐘前
+  minutes_ago:
+    en: "%{count} minutes ago"
+    zh-TW: "%{count} 分鐘前"
+  hour_ago:
+    en: 1 hour ago
+    zh-TW: 1 小時前
+  hours_ago:
+    en: "%{count} hours ago"
+    zh-TW: "%{count} 小時前"
+  day_ago:
+    en: 1 day ago
+    zh-TW: 1 天前
+  days_ago:
+    en: "%{count} days ago"
+    zh-TW: "%{count} 天前"
+  empty:
+    en: No history
+    zh-TW: 沒有紀錄

@@ -150,7 +150,7 @@ async fn dismissing_the_password_prompt_collapses_the_connection(cx: &mut TestAp
         window.render_frame(cx);
         assert!(window.find("password-prompt-input").visible());
         assert!(
-            window.try_find_by_label("載入中…").is_some(),
+            window.try_find_by_label("Loading…").is_some(),
             "shows connecting"
         );
         window.click("password-prompt-cancel", cx);
@@ -162,7 +162,7 @@ async fn dismissing_the_password_prompt_collapses_the_connection(cx: &mut TestAp
         window.render_frame(cx);
         assert!(window.try_find("password-prompt-input").is_none());
         assert!(
-            window.try_find_by_label("載入中…").is_none(),
+            window.try_find_by_label("Loading…").is_none(),
             "collapsed again"
         );
     })

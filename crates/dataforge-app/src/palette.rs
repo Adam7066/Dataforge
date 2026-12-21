@@ -13,6 +13,7 @@ use gpui_kit::component::{
     h_flex,
 };
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::catalog::{Catalog, Children, Load, NodeKey};
 use crate::connections::Connections;
@@ -46,7 +47,7 @@ struct Entry {
 }
 
 struct Section {
-    label: &'static str,
+    label: SharedString,
     entries: Vec<Entry>,
 }
 
@@ -150,20 +151,36 @@ impl Palette {
             .collect();
 
         let commands = [
-            (IconName::SquarePen, "新查詢", PaletteCommand::NewQuery),
-            (IconName::Plus, "新增連線", PaletteCommand::NewConnection),
-            (IconName::Clock, "查詢歷史", PaletteCommand::ShowHistory),
+            (
+                IconName::SquarePen,
+                t!("palette.command.new_query"),
+                PaletteCommand::NewQuery,
+            ),
+            (
+                IconName::Plus,
+                t!("palette.command.new_connection"),
+                PaletteCommand::NewConnection,
+            ),
+            (
+                IconName::Clock,
+                t!("palette.command.history"),
+                PaletteCommand::ShowHistory,
+            ),
             (
                 IconName::PanelLeft,
-                "切換左欄",
+                t!("palette.command.toggle_navigator"),
                 PaletteCommand::ToggleNavigator,
             ),
             (
                 IconName::PanelRight,
-                "切換右欄",
+                t!("palette.command.toggle_inspector"),
                 PaletteCommand::ToggleInspector,
             ),
-            (IconName::Settings, "設定", PaletteCommand::ShowSettings),
+            (
+                IconName::Settings,
+                t!("palette.command.settings"),
+                PaletteCommand::ShowSettings,
+            ),
         ]
         .into_iter()
         .map(|(icon, label, command)| Entry {
@@ -174,19 +191,19 @@ impl Palette {
 
         let sections = [
             Section {
-                label: "查詢",
+                label: t!("palette.section.queries").into(),
                 entries: queries,
             },
             Section {
-                label: "資料表",
+                label: t!("palette.section.tables").into(),
                 entries: tables,
             },
             Section {
-                label: "連線",
+                label: t!("palette.section.connections").into(),
                 entries: connection_entries,
             },
             Section {
-                label: "指令",
+                label: t!("palette.section.commands").into(),
                 entries: commands,
             },
         ]
@@ -242,11 +259,11 @@ impl Render for Palette {
             .large()
             .bordered(false)
             .max_h(px(420.))
-            .placeholder("搜尋查詢、資料表、連線或指令…");
+            .placeholder(t!("palette.placeholder"));
         for section in sections.iter() {
             command = command.group(
                 CommandGroup::new()
-                    .label(section.label)
+                    .label(section.label.clone())
                     .items(section.entries.iter().map(|entry| entry.item.clone())),
             );
         }

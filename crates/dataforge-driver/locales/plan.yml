@@ -1,0 +1,11 @@
+_version: 2
+plan:
+  unexpected_json:
+    en: Not the expected JSON format.
+    zh-TW: 不是預期的 JSON 格式
+  missing:
+    en: "%{name} not found."
+    zh-TW: "找不到 %{name}"
+  no_steps:
+    en: No query plan steps found.
+    zh-TW: 找不到查詢計畫的步驟

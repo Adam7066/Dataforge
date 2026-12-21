@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dataforge_core::{ConnectionConfig, SslMode};
+use rust_i18n::t;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
     client::{
@@ -55,14 +56,19 @@ impl TlsFiles {
             return Ok(Self::default());
         }
         let ca = match &files.ca_cert {
-            Some(path) if config.ssl_mode.verifies() => Some(certificates(path, "CA 憑證檔")?),
+            Some(path) if config.ssl_mode.verifies() => {
+                Some(certificates(path, &t!("tls.ca_file"))?)
+            }
             _ => None,
         };
         let identity = match (&files.client_cert, &files.client_key) {
-            (Some(cert), Some(key)) => Some((certificates(cert, "用戶端憑證")?, private_key(key)?)),
+            (Some(cert), Some(key)) => Some((
+                certificates(cert, &t!("tls.client_cert"))?,
+                private_key(key)?,
+            )),
             (None, None) => None,
             _ => {
-                return Err(DriverError::Tls("用戶端憑證與私鑰需要一起設定".to_owned()));
+                return Err(DriverError::Tls(t!("tls.pair_required").into_owned()));
             }
         };
         Ok(Self { ca, identity })
@@ -70,8 +76,17 @@ impl TlsFiles {
 }
 
 fn read(path: &Path, what: &str) -> Result<Vec<u8>, DriverError> {
-    std::fs::read(path)
-        .map_err(|err| DriverError::Tls(format!("無法讀取{what} {}：{err}", path.display())))
+    std::fs::read(path).map_err(|err| {
+        DriverError::Tls(
+            t!(
+                "tls.read_failed",
+                what = what,
+                path = path.display(),
+                error = err
+            )
+            .into_owned(),
+        )
+    })
 }
 
 /// Every certificate in a PEM file, or the one certificate of a DER file.
@@ -81,7 +96,15 @@ fn certificates(
 ) -> Result<Loaded<Vec<CertificateDer<'static>>>, DriverError> {
     let bytes = read(path, what)?;
     let invalid = |detail: &dyn std::fmt::Display| {
-        DriverError::Tls(format!("{what} {} 格式不正確：{detail}", path.display()))
+        DriverError::Tls(
+            t!(
+                "tls.invalid",
+                what = what,
+                path = path.display(),
+                detail = detail
+            )
+            .into_owned(),
+        )
     };
     let parsed = if bytes.starts_with(b"-----BEGIN") || std::str::from_utf8(&bytes).is_ok() {
         CertificateDer::pem_slice_iter(&bytes)
@@ -91,21 +114,29 @@ fn certificates(
         vec![CertificateDer::from(bytes.clone())]
     };
     if parsed.is_empty() {
-        return Err(invalid(&"找不到 PEM 憑證"));
+        return Err(invalid(&t!("tls.no_pem_cert")));
     }
     Ok(Loaded { bytes, parsed })
 }
 
 /// An unencrypted PKCS#8, PKCS#1 or SEC1 key in PEM.
 fn private_key(path: &Path) -> Result<Loaded<PrivateKeyDer<'static>>, DriverError> {
-    let what = "用戶端私鑰";
+    let what: &str = &t!("tls.client_key");
     let bytes = read(path, what)?;
     let parsed = PrivateKeyDer::from_pem_slice(&bytes).map_err(|err| {
         let detail = match err {
-            pem::Error::NoItemsFound => "找不到未加密的 PEM 私鑰".to_owned(),
+            pem::Error::NoItemsFound => t!("tls.no_pem_key").into_owned(),
             other => other.to_string(),
         };
-        DriverError::Tls(format!("{what} {} 格式不正確：{detail}", path.display()))
+        DriverError::Tls(
+            t!(
+                "tls.invalid",
+                what = what,
+                path = path.display(),
+                detail = detail
+            )
+            .into_owned(),
+        )
     })?;
     Ok(Loaded { bytes, parsed })
 }
@@ -119,7 +150,7 @@ pub(crate) fn client_config(mode: SslMode, files: &TlsFiles) -> Result<ClientCon
             Some(ca) => {
                 for cert in &ca.parsed {
                     roots.add(cert.clone()).map_err(|err| {
-                        DriverError::Tls(format!("CA 憑證檔裡有無效的憑證：{err}"))
+                        DriverError::Tls(t!("tls.bad_ca_cert", error = err).into_owned())
                     })?;
                 }
             }
@@ -127,7 +158,7 @@ pub(crate) fn client_config(mode: SslMode, files: &TlsFiles) -> Result<ClientCon
         }
         let webpki = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
             .build()
-            .map_err(|err| DriverError::Tls(format!("無法使用 CA 憑證：{err}")))?;
+            .map_err(|err| DriverError::Tls(t!("tls.ca_unusable", error = err).into_owned()))?;
         if mode == SslMode::VerifyFull {
             webpki
         } else {
@@ -144,7 +175,9 @@ pub(crate) fn client_config(mode: SslMode, files: &TlsFiles) -> Result<ClientCon
     Ok(match &files.identity {
         Some((cert, key)) => builder
             .with_client_auth_cert(cert.parsed.clone(), key.parsed.clone_key())
-            .map_err(|err| DriverError::Tls(format!("無法使用用戶端憑證與私鑰：{err}")))?,
+            .map_err(|err| {
+                DriverError::Tls(t!("tls.identity_unusable", error = err).into_owned())
+            })?,
         None => builder.with_no_client_auth(),
     })
 }
@@ -299,7 +332,10 @@ mod tests {
             ..SslFiles::default()
         };
         let err = error(SslMode::VerifyFull, files);
-        assert!(err.contains("CA 憑證檔 /nonexistent/ca.pem"), "{err}");
+        assert!(
+            err.contains("CA certificate file /nonexistent/ca.pem"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -309,7 +345,7 @@ mod tests {
             client_cert: file(&dir, "client.pem", "x"),
             ..SslFiles::default()
         };
-        assert!(error(SslMode::Require, files).contains("一起"));
+        assert!(error(SslMode::Require, files).contains("set together"));
     }
 
     #[test]
@@ -320,7 +356,7 @@ mod tests {
             ..SslFiles::default()
         };
         let err = error(SslMode::VerifyCa, files);
-        assert!(err.contains("找不到 PEM 憑證"), "{err}");
+        assert!(err.contains("no PEM certificate found"), "{err}");
     }
 
     /// A fresh self-signed certificate and its unencrypted key, as PEM.
@@ -345,7 +381,7 @@ mod tests {
             ..SslFiles::default()
         };
         let err = error(SslMode::Require, files);
-        assert!(err.contains("找不到未加密的 PEM 私鑰"), "{err}");
+        assert!(err.contains("no unencrypted PEM key found"), "{err}");
     }
 
     #[test]

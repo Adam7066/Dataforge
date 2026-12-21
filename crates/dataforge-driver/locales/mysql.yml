@@ -1,0 +1,11 @@
+_version: 2
+mysql:
+  verify_ca_unsupported:
+    en: "MySQL and MariaDB connections don't support “Verify CA”. Use “Verify CA and Host Name” instead."
+    zh-TW: "MySQL 與 MariaDB 連線不支援「驗證 CA」，請改用「驗證 CA 與主機名稱」"
+  table_not_found:
+    en: "Table %{table} not found."
+    zh-TW: "找不到資料表 %{table}"
+  expression:
+    en: (expression)
+    zh-TW: (運算式)

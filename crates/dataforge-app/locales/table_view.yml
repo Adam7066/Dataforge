@@ -1,0 +1,128 @@
+_version: 2
+table_view:
+  no_matching_rows:
+    en: No matching rows
+    zh-TW: 沒有符合的資料
+  filter_placeholder:
+    en: "e.g. id > 100 AND status = 'paid'"
+    zh-TW: "例如 id > 100 AND status = 'paid'"
+  order_placeholder:
+    en: "e.g. created_at DESC, id"
+    zh-TW: "例如 created_at DESC, id"
+  search_columns:
+    en: Search columns
+    zh-TW: 搜尋欄位
+  disconnected:
+    en: The connection was lost. Reconnect it in the sidebar.
+    zh-TW: 連線已中斷，請在左欄重新連線
+  job_failed:
+    en: "The query job stopped: %{error}"
+    zh-TW: "查詢工作中斷：%{error}"
+  conditions:
+    en: Filter and Sort
+    zh-TW: 篩選與排序
+  conditions_applied:
+    en: Filter and Sort (Applied)
+    zh-TW: 篩選與排序（已套用）
+  conditions_tooltip:
+    en: Filter with WHERE, sort with ORDER BY
+    zh-TW: 以 WHERE 篩選、以 ORDER BY 排序
+  columns:
+    en: Columns
+    zh-TW: 欄位
+  columns_tooltip:
+    en: Choose the columns to show
+    zh-TW: 選擇要顯示的欄位
+  refresh:
+    en: Refresh
+    zh-TW: 重新整理
+  clear:
+    en: Clear
+    zh-TW: 清除
+  apply:
+    en: Apply
+    zh-TW: 套用
+  apply_tooltip:
+    en: Apply filter and sort (⌘↩)
+    zh-TW: 套用篩選與排序（⌘↩）
+  loading_columns:
+    en: Loading columns…
+    zh-TW: 載入欄位…
+  no_columns:
+    en: No columns
+    zh-TW: 沒有欄位
+  all_columns:
+    en: All Columns
+    zh-TW: 全部欄位
+  no_matching_columns:
+    en: No matching columns
+    zh-TW: 沒有符合的欄位
+  row_range:
+    en: "Rows %{first}–%{last}"
+    zh-TW: "第 %{first}–%{last} 列"
+  loading:
+    en: Loading…
+    zh-TW: 載入中…
+  total_one:
+    en: 1 row
+    zh-TW: 共 1 列
+  total:
+    en: "%{count} rows"
+    zh-TW: "共 %{count} 列"
+  counting:
+    en: Counting…
+    zh-TW: 計算中…
+  count_failed:
+    en: "Couldn't count rows: %{error}"
+    zh-TW: "無法計算總數：%{error}"
+  estimate_one:
+    en: About 1 row
+    zh-TW: 約 1 列
+  estimate:
+    en: "About %{count} rows"
+    zh-TW: "約 %{count} 列"
+  exact_count:
+    en: Exact Count
+    zh-TW: 精確計數
+  exact_count_tooltip:
+    en: Runs COUNT(*) for the exact row and page count; may be slow on large tables
+    zh-TW: 執行 COUNT(*) 取得精確列數與總頁數；資料量大時可能較慢
+  page_of:
+    en: "Page %{page} of %{pages}"
+    zh-TW: "第 %{page} / %{pages} 頁"
+  page:
+    en: "Page %{page}"
+    zh-TW: "第 %{page} 頁"
+  page_size:
+    en: "%{count} per Page"
+    zh-TW: "每頁 %{count} 列"
+  page_size_option:
+    en: "%{count} rows"
+    zh-TW: "%{count} 列"
+  first_page:
+    en: First page
+    zh-TW: 第一頁
+  previous_page:
+    en: Previous page
+    zh-TW: 上一頁
+  next_page:
+    en: Next page
+    zh-TW: 下一頁
+  last_page:
+    en: Last page
+    zh-TW: 最後一頁
+  last_page_uncounted:
+    en: Last page (count rows exactly first)
+    zh-TW: 最後一頁（需先精確計數）
+  load_failed:
+    en: Couldn't load data
+    zh-TW: 無法載入資料
+  no_columns_checked:
+    en: No columns are checked. Choose the columns to show on the left.
+    zh-TW: 沒有勾選任何欄位，請在左側選擇要顯示的欄位
+  filter_title:
+    en: Filter (WHERE)
+    zh-TW: 篩選（WHERE）
+  order_title:
+    en: Sort (ORDER BY)
+    zh-TW: 排序（ORDER BY）

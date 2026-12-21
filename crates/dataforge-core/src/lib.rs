@@ -1,6 +1,9 @@
 //! Types shared by every Dataforge crate: database kinds and connection
 //! settings. Nothing here talks to a database, touches disk, or draws UI.
 
+/// For the tests of the crates with interface text.
+#[doc(hidden)]
+pub mod i18n_check;
 pub mod layout;
 
 use std::path::PathBuf;

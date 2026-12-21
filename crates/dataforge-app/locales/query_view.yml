@@ -1,0 +1,184 @@
+_version: 2
+query_view:
+  placeholder:
+    en: "Enter SQL. ⌘↩ runs the statement at the cursor, ⇧⌘↩ runs all"
+    zh-TW: "輸入 SQL，⌘↩ 執行游標所在語句，⇧⌘↩ 執行全部"
+  draft_prefix:
+    en: "Query "
+    zh-TW: "查詢 "
+  save_title:
+    en: Save Query
+    zh-TW: 儲存查詢
+  save_failed:
+    en: Couldn't save query
+    zh-TW: 無法儲存查詢
+  run_failed:
+    en: Couldn't run
+    zh-TW: 無法執行
+  pick_connection:
+    en: Choose a connection first.
+    zh-TW: 請先選擇連線
+  connecting_run:
+    en: "Connecting to “%{name}”. Run again once connected."
+    zh-TW: "正在連線到「%{name}」，連上後再執行一次"
+  connecting_retry:
+    en: "Connecting to “%{name}”. Try again once connected."
+    zh-TW: "正在連線到「%{name}」，連上後再試一次"
+  read_only_title:
+    en: Read-only connection
+    zh-TW: 唯讀連線
+  read_only_refused:
+    en: "“%{name}” is read-only and can't run statements that change data or structure:\n%{statement}"
+    zh-TW: "「%{name}」設為唯讀，不能執行會修改資料或結構的語句：\n%{statement}"
+  risk:
+    no_where:
+      en: No WHERE, affects every row
+      zh-TW: 沒有 WHERE，會影響所有資料列
+    drop:
+      en: Deletes objects
+      zh-TW: 會刪除物件
+    truncate:
+      en: Empties the table
+      zh-TW: 會清空資料表
+    line:
+      en: "• %{why}: %{statement}"
+      zh-TW: "• %{why}：%{statement}"
+  confirm_title:
+    en: Run Anyway?
+    zh-TW: 確定要執行？
+  run:
+    en: Run
+    zh-TW: 執行
+  cancel:
+    en: Cancel
+    zh-TW: 取消
+  plan_failed:
+    en: Couldn't show query plan
+    zh-TW: 無法查看查詢計畫
+  plan_one_statement:
+    en: A query plan covers one statement at a time. Select just one statement.
+    zh-TW: 一次只能查看一條語句的查詢計畫，請只選取一條語句。
+  plan_nothing:
+    en: "This statement has no query to plan:\n%{statement}"
+    zh-TW: "這條語句沒有可以查看計畫的查詢：\n%{statement}"
+  analyze_failed:
+    en: Couldn't run and analyze
+    zh-TW: 無法執行並分析
+  analyze_read_only:
+    en: "Run and Analyze really runs the statement, so it only works on statements that read data (such as SELECT):\n%{statement}"
+    zh-TW: "執行並分析會真的執行語句，只能用於查詢資料的語句（例如 SELECT）：\n%{statement}"
+  open_failed:
+    en: "Couldn't open a query connection: %{error}"
+    zh-TW: "無法開啟查詢連線：%{error}"
+  job_interrupted:
+    en: "Query job interrupted: %{error}"
+    zh-TW: "查詢工作中斷：%{error}"
+  no_rows:
+    en: No rows
+    zh-TW: 沒有資料列
+  choose_connection:
+    en: Choose Connection
+    zh-TW: 選擇連線
+  default_database:
+    en: (Default Database)
+    zh-TW: （預設資料庫）
+  connect_to_choose_database:
+    en: Connect to choose a database
+    zh-TW: 連線後才能選擇資料庫
+  read_only_badge:
+    en: Read-only
+    zh-TW: 唯讀
+  run_tooltip:
+    en: Run the statement at the cursor or the selection
+    zh-TW: 執行游標所在語句或選取範圍
+  run_all:
+    en: Run All
+    zh-TW: 執行全部
+  run_all_tooltip:
+    en: Run every statement in the editor in order
+    zh-TW: 依序執行編輯器內所有語句
+  stop:
+    en: Stop
+    zh-TW: 停止
+  stop_tooltip:
+    en: Stop running
+    zh-TW: 停止執行
+  not_connected:
+    en: Not Connected · Connect
+    zh-TW: 未連線 · 連線
+  query_plan:
+    en: Query Plan
+    zh-TW: 查詢計畫
+  estimated_plan:
+    en: Show Estimated Plan
+    zh-TW: 查看預估計畫
+  run_and_analyze:
+    en: Run and Analyze
+    zh-TW: 執行並分析
+  results_empty:
+    en: Results appear here after you run a query
+    zh-TW: 執行後結果會顯示在這裡
+  result_tab:
+    en: "Result %{number}"
+    zh-TW: "結果 %{number}"
+  failed:
+    en: Query failed
+    zh-TW: 執行失敗
+  cancelled:
+    en: Canceled
+    zh-TW: 已取消
+  analyzing:
+    en: Running and analyzing…
+    zh-TW: 正在執行並分析…
+  estimating:
+    en: Getting the estimated plan…
+    zh-TW: 正在取得預估計畫…
+  running:
+    en: Running…
+    zh-TW: 執行中…
+  skipped:
+    en: "Not run: an earlier statement failed or was stopped"
+    zh-TW: 未執行：前面的語句失敗或已停止
+  done_affected_one:
+    en: Done, 1 row affected
+    zh-TW: 完成，影響 1 列
+  done_affected:
+    en: "Done, %{count} rows affected"
+    zh-TW: "完成，影響 %{count} 列"
+  rows_one:
+    en: 1 row
+    zh-TW: 1 列
+  rows:
+    en: "%{count} rows"
+    zh-TW: "%{count} 列"
+  rows_truncated:
+    en: "%{count} rows (limit reached, rest not fetched)"
+    zh-TW: "%{count} 列（已達上限，其餘未取回）"
+  fetched_one:
+    en: Fetched 1 row…
+    zh-TW: 已取回 1 列…
+  fetched:
+    en: "Fetched %{count} rows…"
+    zh-TW: "已取回 %{count} 列…"
+  cancelled_rows_one:
+    en: Canceled, 1 row fetched
+    zh-TW: 已取消，取回 1 列
+  cancelled_rows:
+    en: "Canceled, %{count} rows fetched"
+    zh-TW: "已取消，取回 %{count} 列"
+  affected_one:
+    en: 1 row affected
+    zh-TW: 影響 1 列
+  affected:
+    en: "%{count} rows affected"
+    zh-TW: "影響 %{count} 列"
+  unavailable:
+    sqlite:
+      en: SQLite only shows estimated plans, not Run and Analyze
+      zh-TW: SQLite 只能查看預估計畫，無法執行並分析
+    mysql:
+      en: Run and Analyze needs MySQL 8.0.18 or later
+      zh-TW: MySQL 8.0.18 以上才能執行並分析
+    other:
+      en: This database doesn't support this kind of query plan
+      zh-TW: 這個資料庫不支援這種查詢計畫

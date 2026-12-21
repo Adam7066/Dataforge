@@ -18,6 +18,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rust_i18n::t;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
@@ -154,7 +155,9 @@ impl Tunnel {
 /// option (or carries spaces) would be read as something else.
 fn check_alias(alias: &str) -> Result<(), DriverError> {
     if alias.is_empty() || alias.starts_with('-') || alias.chars().any(char::is_whitespace) {
-        return Err(DriverError::Ssh(format!("SSH 主機別名「{alias}」無效")));
+        return Err(DriverError::Ssh(
+            t!("ssh.invalid_alias", alias = alias).into_owned(),
+        ));
     }
     Ok(())
 }
@@ -164,7 +167,7 @@ fn free_port() -> Result<u16, DriverError> {
     std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .map(|addr| addr.port())
-        .map_err(|err| DriverError::Ssh(format!("無法配置本機連接埠：{err}")))
+        .map_err(|err| DriverError::Ssh(t!("ssh.no_local_port", error = err).into_owned()))
 }
 
 /// The `ssh` command for `route`.
@@ -204,8 +207,8 @@ fn command(route: &Route) -> Command {
 async fn start(route: &Route, stderr: &Log) -> Result<Child, DriverError> {
     let mut child = command(route).spawn().map_err(|err| {
         DriverError::Ssh(match err.kind() {
-            std::io::ErrorKind::NotFound => "找不到 ssh 指令，請確認已安裝 OpenSSH".to_owned(),
-            _ => format!("無法執行 ssh：{err}"),
+            std::io::ErrorKind::NotFound => t!("ssh.not_found").into_owned(),
+            _ => t!("ssh.spawn_failed", error = err).into_owned(),
         })
     })?;
     *stderr.lock().unwrap_or_else(|e| e.into_inner()) = Output::default();
@@ -222,10 +225,9 @@ async fn start(route: &Route, stderr: &Log) -> Result<Child, DriverError> {
     }
     let ready = async {
         loop {
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|err| DriverError::Ssh(format!("無法取得 ssh 的狀態：{err}")))?
-            {
+            if let Some(status) = child.try_wait().map_err(|err| {
+                DriverError::Ssh(t!("ssh.status_failed", error = err).into_owned())
+            })? {
                 // Let the reader catch the last lines, which say why.
                 if let Some(reader) = reader.take() {
                     let _ = tokio::time::timeout(Duration::from_secs(1), reader).await;
@@ -250,22 +252,25 @@ async fn start(route: &Route, stderr: &Log) -> Result<Child, DriverError> {
     match tokio::time::timeout(CONNECT_TIMEOUT, ready).await {
         Ok(Ok(())) => Ok(child),
         Ok(Err(err)) => Err(err),
-        Err(_) => Err(DriverError::Ssh(format!(
-            "SSH 通道在 {} 秒內沒有建立（ssh {}）",
-            CONNECT_TIMEOUT.as_secs(),
-            route.alias
-        ))),
+        Err(_) => Err(DriverError::Ssh(
+            t!(
+                "ssh.timeout",
+                seconds = CONNECT_TIMEOUT.as_secs(),
+                alias = route.alias
+            )
+            .into_owned(),
+        )),
     }
 }
 
 fn exited(alias: &str, status: std::process::ExitStatus, stderr: &str) -> DriverError {
     let detail = stderr.trim();
     let detail = if detail.is_empty() {
-        format!("ssh 結束（{status}）")
+        t!("ssh.exited", status = status).into_owned()
     } else {
         detail.to_owned()
     };
-    DriverError::Ssh(format!("無法建立 SSH 通道（ssh {alias}）：{detail}"))
+    DriverError::Ssh(t!("ssh.tunnel_failed", alias = alias, detail = detail).into_owned())
 }
 
 /// Keep the tunnel up: when `ssh` exits, start it again, waiting longer
@@ -599,7 +604,8 @@ mod tests {
             Err(err) => err.to_string(),
         };
         assert!(
-            err.contains("dataforge-no-such-host.invalid") || err.contains("找不到 ssh"),
+            err.contains("dataforge-no-such-host.invalid")
+                || err.contains("ssh command wasn't found"),
             "{err}"
         );
     }

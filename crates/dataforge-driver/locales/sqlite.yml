@@ -1,0 +1,20 @@
+_version: 2
+sqlite:
+  not_a_database:
+    en: "%{path} already exists and isn't a SQLite database. Choose another file name."
+    zh-TW: "%{path} 已存在且不是 SQLite 資料庫，請換一個檔名"
+  create_failed:
+    en: "Couldn't create %{path}: %{error}"
+    zh-TW: "無法建立 %{path}：%{error}"
+  file_not_found:
+    en: "Database file not found: %{path}"
+    zh-TW: "找不到資料庫檔案：%{path}"
+  choose_file:
+    en: Choose a database file.
+    zh-TW: 請選擇資料庫檔案
+  table_not_found:
+    en: "Table %{table} not found."
+    zh-TW: "找不到資料表 %{table}"
+  expression:
+    en: (expression)
+    zh-TW: (運算式)

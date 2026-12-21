@@ -1,0 +1,9 @@
+_version: 2
+main:
+  store_error:
+    title:
+      en: Couldn't Open the Local Database
+      zh-TW: 無法開啟本機資料庫
+    message:
+      en: "%{error}. Changes made now won't be saved."
+      zh-TW: "%{error}。這次的變更不會被保存。"

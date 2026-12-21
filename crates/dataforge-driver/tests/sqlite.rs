@@ -119,7 +119,7 @@ async fn a_missing_or_foreign_file_does_not_connect() {
     let mut config = ConnectionConfig::new(DbKind::Sqlite);
     config.host = "/nonexistent/dataforge.db".into();
     let err = Session::connect(&config, None).await.err().unwrap();
-    assert!(err.to_string().contains("找不到資料庫檔案"), "{err}");
+    assert!(err.to_string().contains("Database file not found"), "{err}");
     assert!(!std::path::Path::new("/nonexistent/dataforge.db").exists());
 
     let db = TempDb::new("not-a-db");

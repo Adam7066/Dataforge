@@ -14,6 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
 pub struct SavedQueries {
     store: Arc<Mutex<Store>>,
@@ -140,7 +141,7 @@ pub fn ask_name(
 ) {
     let prompt = TextPrompt {
         title: title.into(),
-        placeholder: "查詢名稱".into(),
+        placeholder: t!("saved_queries.query_name").into(),
         hint: None,
         initial: initial.into(),
         allow_empty: false,
@@ -159,7 +160,7 @@ pub fn ask_folder_name(
 ) {
     let prompt = TextPrompt {
         title: title.into(),
-        placeholder: "資料夾名稱".into(),
+        placeholder: t!("saved_queries.folder_name").into(),
         hint: None,
         initial: initial.into(),
         allow_empty: false,
@@ -178,13 +179,17 @@ pub fn ask_folder(
     done: impl Fn(String, &mut Window, &mut App) + 'static,
 ) {
     let hint = if existing.is_empty() {
-        "留空則不放進資料夾".to_string()
+        t!("saved_queries.folder_hint").into_owned()
     } else {
-        format!("現有資料夾：{}。留空則不放進資料夾", existing.join("、"))
+        t!(
+            "saved_queries.folder_hint_existing",
+            folders = existing.join(&*t!("saved_queries.folder_separator"))
+        )
+        .into_owned()
     };
     let prompt = TextPrompt {
         title: title.into(),
-        placeholder: "資料夾名稱".into(),
+        placeholder: t!("saved_queries.folder_name").into(),
         hint: Some(hint.into()),
         initial: initial.into(),
         allow_empty: true,
@@ -258,13 +263,13 @@ fn ask_text(
                     .child(
                         Button::new("query-name-cancel")
                             .outline()
-                            .label("取消")
+                            .label(t!("saved_queries.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("query-name-save")
                             .primary()
-                            .label("儲存")
+                            .label(t!("saved_queries.save"))
                             .on_click(move |_, window, cx| {
                                 if on_click(window, cx) {
                                     window.close_dialog(cx);

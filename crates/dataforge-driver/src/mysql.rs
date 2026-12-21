@@ -4,6 +4,7 @@ use mysql_async::{
     ClientIdentity, Column, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, SslOpts,
     Value, consts::ColumnType, prelude::Queryable as _,
 };
+use rust_i18n::t;
 use tokio::sync::{Mutex, mpsc::UnboundedSender};
 
 use crate::model::{
@@ -63,7 +64,7 @@ impl Session {
     ) -> Result<Self, DriverError> {
         if !config.kind.ssl_modes().contains(&config.ssl_mode) {
             return Err(DriverError::Tls(
-                "MySQL 與 MariaDB 連線不支援「驗證 CA」，請改用「驗證 CA 與主機名稱」".to_owned(),
+                t!("mysql.verify_ca_unsupported").into_owned(),
             ));
         }
         let files = tls::TlsFiles::load(config)?;
@@ -241,7 +242,13 @@ impl Session {
             )
             .await?;
         let (table_type, engine, estimated_rows, comment) = info.ok_or_else(|| {
-            DriverError::MySql(format!("找不到資料表 {}.{}", table.database, table.name))
+            DriverError::MySql(
+                t!(
+                    "mysql.table_not_found",
+                    table = format!("{}.{}", table.database, table.name)
+                )
+                .into_owned(),
+            )
         })?;
         let kind = match table_type.as_str() {
             "VIEW" | "SYSTEM VIEW" => TableKind::View,
@@ -285,7 +292,7 @@ impl Session {
             .await?;
         let mut indexes: Vec<IndexInfo> = Vec::new();
         for (name, non_unique, column) in index_rows {
-            let column = column.unwrap_or_else(|| "(運算式)".to_owned());
+            let column = column.unwrap_or_else(|| t!("mysql.expression").into_owned());
             match indexes.last_mut() {
                 Some(index) if index.name == name => index.columns.push(column),
                 _ => indexes.push(IndexInfo {

@@ -32,6 +32,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 use tokio::sync::mpsc;
 
 use crate::catalog::{Catalog, Children, Load, NodeKey};
@@ -224,7 +225,7 @@ impl QueryView {
             EditorState::new(window, cx)
                 .language("sql")
                 .line_number(true)
-                .placeholder("輸入 SQL，⌘↩ 執行游標所在語句，⇧⌘↩ 執行全部")
+                .placeholder(t!("query_view.placeholder"))
                 .default_value(seed.sql)
         });
         let edits = cx.subscribe(&editor, |_, _, event, cx| {
@@ -345,13 +346,16 @@ impl QueryView {
             None => {
                 let then = std::cell::Cell::new(Some(then));
                 let view = cx.entity().downgrade();
-                let initial = if self.title.starts_with("查詢 ") {
+                let initial = if self
+                    .title
+                    .starts_with(t!("query_view.draft_prefix").as_ref())
+                {
                     SharedString::default()
                 } else {
                     self.title.clone()
                 };
                 saved_queries::ask_name(
-                    "儲存查詢",
+                    t!("query_view.save_title"),
                     initial,
                     window,
                     cx,
@@ -396,7 +400,7 @@ impl QueryView {
                     cx.notify();
                     then(window, cx);
                 }
-                Err(err) => this.notify_error("無法儲存查詢", err, window, cx),
+                Err(err) => this.notify_error(t!("query_view.save_failed"), err, window, cx),
             })
             .ok();
         })
@@ -533,13 +537,18 @@ impl QueryView {
             return;
         }
         let Some(config) = self.config(cx) else {
-            self.notify_error("無法執行", "請先選擇連線", window, cx);
+            self.notify_error(
+                t!("query_view.run_failed"),
+                t!("query_view.pick_connection"),
+                window,
+                cx,
+            );
             return;
         };
         let Some(session) = self.catalog.read(cx).session(config.id).cloned() else {
             cx.emit(QueryViewEvent::Connect(config.id));
             window.push_notification(
-                Notification::info(format!("正在連線到「{}」，連上後再執行一次", config.name)),
+                Notification::info(t!("query_view.connecting_run", name = config.name)),
                 cx,
             );
             return;
@@ -554,11 +563,11 @@ impl QueryView {
                 .find(|statement| !sql::is_read_only(statement, config.kind))
         {
             self.notify_error(
-                "唯讀連線",
-                format!(
-                    "「{}」設為唯讀，不能執行會修改資料或結構的語句：\n{}",
-                    config.name,
-                    one_line(refused, 120)
+                t!("query_view.read_only_title"),
+                t!(
+                    "query_view.read_only_refused",
+                    name = config.name,
+                    statement = one_line(refused, 120)
                 ),
                 window,
                 cx,
@@ -578,11 +587,16 @@ impl QueryView {
             .iter()
             .map(|(risk, statement)| {
                 let why = match risk {
-                    Risk::NoWhere => "沒有 WHERE，會影響所有資料列",
-                    Risk::Drop => "會刪除物件",
-                    Risk::Truncate => "會清空資料表",
+                    Risk::NoWhere => t!("query_view.risk.no_where"),
+                    Risk::Drop => t!("query_view.risk.drop"),
+                    Risk::Truncate => t!("query_view.risk.truncate"),
                 };
-                format!("• {why}：{}", one_line(statement, 80))
+                t!(
+                    "query_view.risk.line",
+                    why = why,
+                    statement = one_line(statement, 80)
+                )
+                .into_owned()
             })
             .collect();
         let description = lines.join("\n");
@@ -593,11 +607,11 @@ impl QueryView {
             let pending = pending.take();
             let pending = std::cell::RefCell::new(pending);
             alert
-                .title("確定要執行？")
+                .title(t!("query_view.confirm_title"))
                 .description(description.clone())
                 .confirm()
-                .ok_text("執行")
-                .cancel_text("取消")
+                .ok_text(t!("query_view.run"))
+                .cancel_text(t!("query_view.cancel"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     if let Some((statements, session, config)) = pending.borrow_mut().take() {
@@ -635,20 +649,25 @@ impl QueryView {
             return;
         }
         let Some(config) = self.config(cx) else {
-            self.notify_error("無法查看查詢計畫", "請先選擇連線", window, cx);
+            self.notify_error(
+                t!("query_view.plan_failed"),
+                t!("query_view.pick_connection"),
+                window,
+                cx,
+            );
             return;
         };
         let Some(session) = self.catalog.read(cx).session(config.id).cloned() else {
             cx.emit(QueryViewEvent::Connect(config.id));
             window.push_notification(
-                Notification::info(format!("正在連線到「{}」，連上後再試一次", config.name)),
+                Notification::info(t!("query_view.connecting_retry", name = config.name)),
                 cx,
             );
             return;
         };
         // What a server can show depends on its version, known once connected.
         if let Some(reason) = explain_unavailable(session.plan_dialect(), mode) {
-            self.notify_error("無法查看查詢計畫", reason, window, cx);
+            self.notify_error(t!("query_view.plan_failed"), reason, window, cx);
             return;
         }
         let statements = self.statements(Scope::Current, config.kind, cx);
@@ -657,8 +676,8 @@ impl QueryView {
             [statement] => statement.clone(),
             _ => {
                 self.notify_error(
-                    "無法查看查詢計畫",
-                    "一次只能查看一條語句的查詢計畫，請只選取一條語句。",
+                    t!("query_view.plan_failed"),
+                    t!("query_view.plan_one_statement"),
                     window,
                     cx,
                 );
@@ -672,10 +691,10 @@ impl QueryView {
             PlanTarget::Explains(inner) => inner.to_owned(),
             PlanTarget::Nothing => {
                 self.notify_error(
-                    "無法查看查詢計畫",
-                    format!(
-                        "這條語句沒有可以查看計畫的查詢：\n{}",
-                        one_line(&statement, 120)
+                    t!("query_view.plan_failed"),
+                    t!(
+                        "query_view.plan_nothing",
+                        statement = one_line(&statement, 120)
                     ),
                     window,
                     cx,
@@ -687,10 +706,10 @@ impl QueryView {
         // that way without its own confirmation.
         if mode == ExplainMode::Analyze && !sql::is_read_only(&statement, config.kind) {
             self.notify_error(
-                "無法執行並分析",
-                format!(
-                    "執行並分析會真的執行語句，只能用於查詢資料的語句（例如 SELECT）：\n{}",
-                    one_line(&statement, 120)
+                t!("query_view.analyze_failed"),
+                t!(
+                    "query_view.analyze_read_only",
+                    statement = one_line(&statement, 120)
                 ),
                 window,
                 cx,
@@ -768,7 +787,7 @@ impl QueryView {
                                 this.finish_with(
                                     0,
                                     StatementState::Failed(
-                                        format!("無法開啟查詢連線：{err}").into(),
+                                        t!("query_view.open_failed", error = err).into(),
                                     ),
                                 );
                                 this.running = None;
@@ -831,7 +850,9 @@ impl QueryView {
                                 })
                             }
                             Ok(Err(err)) => Err(err),
-                            Err(err) => Err(DriverError::Postgres(format!("查詢工作中斷：{err}"))),
+                            Err(err) => Err(DriverError::Postgres(
+                                t!("query_view.job_interrupted", error = err).into_owned(),
+                            )),
                         }
                     }
                     None => {
@@ -854,7 +875,9 @@ impl QueryView {
                         }
                         match job.await {
                             Ok(result) => result,
-                            Err(err) => Err(DriverError::Postgres(format!("查詢工作中斷：{err}"))),
+                            Err(err) => Err(DriverError::Postgres(
+                                t!("query_view.job_interrupted", error = err).into_owned(),
+                            )),
                         }
                     }
                 };
@@ -956,7 +979,7 @@ impl QueryView {
     ) {
         match event {
             QueryEvent::Columns(columns) => {
-                let mut rows = ResultRows::new(Sorting::Local, "沒有資料列");
+                let mut rows = ResultRows::new(Sorting::Local, t!("query_view.no_rows"));
                 rows.replace(columns.clone(), Vec::new(), None);
                 rows.set_loading(true);
                 let grid = result_grid::new_grid(rows, window, cx);
@@ -998,11 +1021,13 @@ impl QueryView {
         let config = self.config(cx);
         let connection_label: SharedString = config
             .as_ref()
-            .map_or("選擇連線".into(), |c| c.name.clone().into());
+            .map_or(t!("query_view.choose_connection").into(), |c| {
+                c.name.clone().into()
+            });
         let database_label: SharedString = self
             .database
             .clone()
-            .unwrap_or_else(|| "（預設資料庫）".into());
+            .unwrap_or_else(|| t!("query_view.default_database").into());
         let connections: Vec<(ConnectionId, String)> = self
             .connections
             .read(cx)
@@ -1062,7 +1087,7 @@ impl QueryView {
                             return menu;
                         };
                         if databases.is_empty() {
-                            return menu.label("連線後才能選擇資料庫");
+                            return menu.label(t!("query_view.connect_to_choose_database"));
                         }
                         for name in &databases {
                             let name = name.clone();
@@ -1090,7 +1115,7 @@ impl QueryView {
                         .rounded_sm()
                         .bg(cx.theme().warning.opacity(0.15))
                         .text_color(cx.theme().warning)
-                        .child("唯讀"),
+                        .child(t!("query_view.read_only_badge")),
                 )
             })
     }
@@ -1115,8 +1140,8 @@ impl QueryView {
                     .primary()
                     .small()
                     .icon(IconName::Play)
-                    .label("執行")
-                    .tooltip_with_action("執行游標所在語句或選取範圍", &RunStatement, Some(CONTEXT))
+                    .label(t!("query_view.run"))
+                    .tooltip_with_action(t!("query_view.run_tooltip"), &RunStatement, Some(CONTEXT))
                     .disabled(running || self.connection.is_none())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run(Scope::Current, window, cx)),
@@ -1127,8 +1152,8 @@ impl QueryView {
                     .ghost()
                     .small()
                     .icon(IconName::ListEnd)
-                    .label("執行全部")
-                    .tooltip_with_action("依序執行編輯器內所有語句", &RunAll, Some(CONTEXT))
+                    .label(t!("query_view.run_all"))
+                    .tooltip_with_action(t!("query_view.run_all_tooltip"), &RunAll, Some(CONTEXT))
                     .disabled(running || self.connection.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.run(Scope::All, window, cx))),
             )
@@ -1138,8 +1163,8 @@ impl QueryView {
                     .ghost()
                     .small()
                     .icon(IconName::Square)
-                    .label("停止")
-                    .tooltip_with_action("停止執行", &CancelQuery, Some(CONTEXT))
+                    .label(t!("query_view.stop"))
+                    .tooltip_with_action(t!("query_view.stop_tooltip"), &CancelQuery, Some(CONTEXT))
                     .disabled(!running)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&CancelQuery, window, cx)),
@@ -1152,7 +1177,7 @@ impl QueryView {
                     Button::new("query-connect")
                         .ghost()
                         .small()
-                        .label("未連線 · 連線")
+                        .label(t!("query_view.not_connected"))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             if let Some(id) = id {
                                 cx.emit(QueryViewEvent::Connect(id));
@@ -1163,7 +1188,7 @@ impl QueryView {
     }
 
     /// The plan commands: a look at the planner's estimate, or a measured
-    /// run. Both act on the statement at the cursor, as 執行 does.
+    /// run. Both act on the statement at the cursor, as Run does.
     fn render_explain(&self, running: bool, cx: &mut Context<Self>) -> impl IntoElement {
         // Before connecting, a server's version is unknown; SQLite's never
         // matters. Unknown means available, and running re-checks.
@@ -1184,18 +1209,22 @@ impl QueryView {
             .ghost()
             .small()
             .icon(IconName::ListTree)
-            .label("查詢計畫")
+            .label(t!("query_view.query_plan"))
             .dropdown_caret(true)
             .disabled(running || self.connection.is_none())
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu
                     .action_context(context.clone())
-                    .menu("查看預估計畫", Box::new(ExplainStatement));
-                match analyze {
-                    None => menu.menu("執行並分析", Box::new(AnalyzeStatement)),
+                    .menu(t!("query_view.estimated_plan"), Box::new(ExplainStatement));
+                match &analyze {
+                    None => menu.menu(t!("query_view.run_and_analyze"), Box::new(AnalyzeStatement)),
                     Some(reason) => menu
-                        .menu_with_disabled("執行並分析", Box::new(AnalyzeStatement), true)
-                        .label(reason),
+                        .menu_with_disabled(
+                            t!("query_view.run_and_analyze"),
+                            Box::new(AnalyzeStatement),
+                            true,
+                        )
+                        .label(reason.clone()),
                 }
             })
     }
@@ -1209,7 +1238,7 @@ impl QueryView {
                 .justify_center()
                 .text_sm()
                 .text_color(muted)
-                .child("執行後結果會顯示在這裡")
+                .child(t!("query_view.results_empty"))
                 .into_any_element();
         };
         let tabs = (self.results.len() > 1).then(|| {
@@ -1232,7 +1261,7 @@ impl QueryView {
                         _ => None,
                     };
                     Tab::new()
-                        .label(format!("結果 {}", ix + 1))
+                        .label(t!("query_view.result_tab", number = ix + 1))
                         .when_some(icon, |tab, icon| tab.prefix(icon))
                 }))
         });
@@ -1247,7 +1276,11 @@ impl QueryView {
                 .p_3()
                 .gap_2()
                 .text_sm()
-                .child(div().text_color(cx.theme().danger).child("執行失敗"))
+                .child(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(t!("query_view.failed")),
+                )
                 .child(
                     div()
                         .font_family(cx.theme().mono_font_family.clone())
@@ -1265,20 +1298,21 @@ impl QueryView {
             (StatementState::Cancelled, Some(grid))
                 if grid.read(cx).delegate().rows().is_empty() =>
             {
-                centered("已取消".into(), muted)
+                centered(t!("query_view.cancelled").into(), muted)
             }
             (_, Some(grid)) => DataTable::new(grid)
                 .stripe(true)
                 .bordered(false)
                 .into_any_element(),
-            (StatementState::Done(outcome), None) => centered(
-                format!(
-                    "完成，影響 {} 列",
-                    group_digits(outcome.affected.unwrap_or(0))
-                )
-                .into(),
-                muted,
-            ),
+            (StatementState::Done(outcome), None) => {
+                let affected = outcome.affected.unwrap_or(0);
+                let text = if affected == 1 {
+                    t!("query_view.done_affected_one")
+                } else {
+                    t!("query_view.done_affected", count = group_digits(affected))
+                };
+                centered(text.into(), muted)
+            }
             (StatementState::Running | StatementState::Waiting, None) => h_flex()
                 .size_full()
                 .justify_center()
@@ -1287,15 +1321,13 @@ impl QueryView {
                 .text_color(muted)
                 .child(Spinner::new().small())
                 .child(match result.explain {
-                    Some(ExplainMode::Analyze) => "正在執行並分析…",
-                    Some(ExplainMode::Estimate) => "正在取得預估計畫…",
-                    None => "執行中…",
+                    Some(ExplainMode::Analyze) => t!("query_view.analyzing"),
+                    Some(ExplainMode::Estimate) => t!("query_view.estimating"),
+                    None => t!("query_view.running"),
                 })
                 .into_any_element(),
-            (StatementState::Cancelled, None) => centered("已取消".into(), muted),
-            (StatementState::Skipped, None) => {
-                centered("未執行：前面的語句失敗或已停止".into(), muted)
-            }
+            (StatementState::Cancelled, None) => centered(t!("query_view.cancelled").into(), muted),
+            (StatementState::Skipped, None) => centered(t!("query_view.skipped").into(), muted),
         };
 
         v_flex()
@@ -1313,20 +1345,25 @@ impl QueryView {
             .map(|grid| grid.read(cx).delegate().rows().len() as u64);
         let summary: SharedString = match (&result.state, rows) {
             (StatementState::Done(outcome), Some(rows)) if outcome.truncated => {
-                format!("{} 列（已達上限，其餘未取回）", group_digits(rows)).into()
+                t!("query_view.rows_truncated", count = group_digits(rows)).into()
             }
-            (StatementState::Done(_), Some(rows)) => format!("{} 列", group_digits(rows)).into(),
+            (StatementState::Done(_), Some(1)) => t!("query_view.rows_one").into(),
+            (StatementState::Done(_), Some(rows)) => {
+                t!("query_view.rows", count = group_digits(rows)).into()
+            }
+            (StatementState::Running, Some(1)) => t!("query_view.fetched_one").into(),
             (StatementState::Running, Some(rows)) => {
-                format!("已取回 {} 列…", group_digits(rows)).into()
+                t!("query_view.fetched", count = group_digits(rows)).into()
             }
+            (StatementState::Cancelled, Some(1)) => t!("query_view.cancelled_rows_one").into(),
             (StatementState::Cancelled, Some(rows)) => {
-                format!("已取消，取回 {} 列", group_digits(rows)).into()
+                t!("query_view.cancelled_rows", count = group_digits(rows)).into()
             }
-            (StatementState::Done(outcome), None) => outcome
-                .affected
-                .map(|n| format!("影響 {} 列", group_digits(n)))
-                .unwrap_or_default()
-                .into(),
+            (StatementState::Done(outcome), None) => match outcome.affected {
+                Some(1) => t!("query_view.affected_one").into(),
+                Some(n) => t!("query_view.affected", count = group_digits(n)).into(),
+                None => "".into(),
+            },
             _ => "".into(),
         };
         let elapsed = result
@@ -1353,17 +1390,18 @@ impl QueryView {
 }
 
 /// Why a server of `dialect` cannot show a plan in `mode`, if it cannot.
-fn explain_unavailable(dialect: plan::Dialect, mode: ExplainMode) -> Option<&'static str> {
+fn explain_unavailable(dialect: plan::Dialect, mode: ExplainMode) -> Option<SharedString> {
     if dialect.supports(mode) {
         return None;
     }
-    Some(match dialect {
-        plan::Dialect::Sqlite => "SQLite 只能查看預估計畫，無法執行並分析",
+    let reason = match dialect {
+        plan::Dialect::Sqlite => t!("query_view.unavailable.sqlite"),
         plan::Dialect::MySqlJson | plan::Dialect::MySqlTree { .. } => {
-            "MySQL 8.0.18 以上才能執行並分析"
+            t!("query_view.unavailable.mysql")
         }
-        plan::Dialect::Postgres | plan::Dialect::MariaDb => "這個資料庫不支援這種查詢計畫",
-    })
+        plan::Dialect::Postgres | plan::Dialect::MariaDb => t!("query_view.unavailable.other"),
+    };
+    Some(reason.into())
 }
 
 fn centered(text: SharedString, color: Hsla) -> AnyElement {

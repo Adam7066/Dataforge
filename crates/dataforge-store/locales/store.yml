@@ -1,0 +1,23 @@
+_version: 2
+store:
+  no_data_dir:
+    en: Couldn't find the user data folder
+    zh-TW: 無法找到使用者資料目錄
+  create_dir:
+    en: "Couldn't create the data folder %{path}: %{error}"
+    zh-TW: "無法建立資料目錄 %{path}：%{error}"
+  sqlite:
+    en: "Local database error: %{error}"
+    zh-TW: "本機資料庫錯誤：%{error}"
+  corrupt:
+    en: "The saved connection settings are malformed: %{error}"
+    zh-TW: "連線設定格式錯誤：%{error}"
+  too_new:
+    en: "The local database is version %{found}, newer than the %{supported} this app supports. Update Dataforge."
+    zh-TW: "本機資料庫版本 %{found} 比這個程式支援的 %{supported} 新，請更新 Dataforge"
+  keyring_unavailable:
+    en: "The system keyring isn't available: %{error}. You can choose to be asked for the password on each connection instead."
+    zh-TW: "系統鑰匙圈無法使用：%{error}。可改用「每次連線時詢問密碼」"
+  keyring:
+    en: "System keyring error: %{error}"
+    zh-TW: "系統鑰匙圈錯誤：%{error}"

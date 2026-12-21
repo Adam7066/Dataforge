@@ -18,7 +18,10 @@ use gpui_kit::component::{
     setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
 };
 use gpui_kit::*;
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
+
+use crate::language::Language;
 
 use crate::result_grid::group_digits;
 use crate::table_view::{DEFAULT_PAGE_SIZE, PAGE_SIZES};
@@ -58,11 +61,11 @@ pub enum Appearance {
 impl Appearance {
     const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
 
-    fn title(self) -> &'static str {
+    fn title(self) -> SharedString {
         match self {
-            Appearance::System => "跟隨系統",
-            Appearance::Light => "淺色",
-            Appearance::Dark => "深色",
+            Appearance::System => t!("settings.appearance.system").into(),
+            Appearance::Light => t!("settings.appearance.light").into(),
+            Appearance::Dark => t!("settings.appearance.dark").into(),
         }
     }
 }
@@ -73,6 +76,8 @@ pub struct Settings {
     /// `None` until chosen here; earlier versions kept a dark switch in the
     /// window layout, which decides it until then.
     pub appearance: Option<Appearance>,
+    /// The interface language; a change applies on the next launch.
+    pub language: Language,
     /// Rows kept per query result; the server is stopped past this.
     pub row_limit: usize,
     /// History entries kept; older ones go when new ones arrive.
@@ -99,6 +104,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: None,
+            language: Language::default(),
             row_limit: 10_000,
             history_limit: 5_000,
             interface_scale: 100,
@@ -217,6 +223,18 @@ pub fn load(store: &Arc<Mutex<Store>>, cx: &mut App) {
     cx.set_global(settings);
 }
 
+/// The language saved in `store`, read before the first window so that all
+/// text is made in it.
+pub fn saved_language(store: &Store) -> Language {
+    store
+        .get_value(KEY)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str::<Settings>(&json).ok())
+        .map(|settings| settings.language)
+        .unwrap_or_default()
+}
+
 pub fn get(cx: &App) -> Settings {
     cx.try_global::<Settings>().cloned().unwrap_or_default()
 }
@@ -331,20 +349,32 @@ fn set(settings: Settings, store: Arc<Mutex<Store>>, cx: &mut App) {
 
 fn timeout_title(secs: Option<u64>) -> SharedString {
     match secs {
-        None => "無限制".into(),
-        Some(secs) if secs >= 3600 && secs % 3600 == 0 => format!("{} 小時", secs / 3600).into(),
-        Some(secs) if secs >= 60 && secs % 60 == 0 => format!("{} 分鐘", secs / 60).into(),
-        Some(secs) => format!("{secs} 秒").into(),
+        None => t!("settings.time.unlimited").into(),
+        Some(3600) => t!("settings.time.hour").into(),
+        Some(secs) if secs >= 3600 && secs % 3600 == 0 => {
+            t!("settings.time.hours", count = secs / 3600).into()
+        }
+        Some(60) => t!("settings.time.minute").into(),
+        Some(secs) if secs >= 60 && secs % 60 == 0 => {
+            t!("settings.time.minutes", count = secs / 60).into()
+        }
+        Some(secs) => t!("settings.time.seconds", count = secs).into(),
     }
 }
 
-fn count_title(value: u64, unit: &str) -> SharedString {
-    format!("{} {unit}", group_digits(value)).into()
+/// A count of rows; the choices are all more than one.
+fn rows_title(value: u64) -> SharedString {
+    t!("settings.rows", count = group_digits(value)).into()
+}
+
+/// A count of history entries; the choices are all more than one.
+fn entries_title(value: u64) -> SharedString {
+    t!("settings.entries", count = group_digits(value)).into()
 }
 
 fn scale_title(scale: u16) -> SharedString {
     if scale == Settings::default().interface_scale {
-        format!("{scale}%（預設）").into()
+        t!("settings.default_choice", value = format!("{scale}%")).into()
     } else {
         format!("{scale}%").into()
     }
@@ -352,7 +382,7 @@ fn scale_title(scale: u16) -> SharedString {
 
 fn font_size_title(size: u16, default: u16) -> SharedString {
     if size == default {
-        format!("{size} px（預設）").into()
+        t!("settings.default_choice", value = format!("{size} px")).into()
     } else {
         format!("{size} px").into()
     }
@@ -480,13 +510,13 @@ impl SettingsView {
         let chosen = get(cx).editor_font_family.map(SharedString::from);
         let mut choices = vec![FontChoice {
             family: None,
-            title: "預設".into(),
+            title: t!("settings.font.default").into(),
         }];
         let families = font_families(cx);
         if let Some(chosen) = chosen.as_ref().filter(|chosen| !families.contains(chosen)) {
             choices.push(FontChoice {
                 family: Some(chosen.clone()),
-                title: format!("{chosen}（未安裝）").into(),
+                title: t!("settings.font.not_installed", family = chosen).into(),
             });
         }
         choices.extend(families.into_iter().map(|family| FontChoice {
@@ -518,51 +548,66 @@ impl SettingsView {
 
     fn appearance_page(&self, cx: &App) -> SettingPage {
         let store = &self.store;
-        SettingPage::new("外觀").icon(IconName::Palette).group(
-            SettingGroup::new()
-                .item(SettingItem::new(
-                    "配色",
-                    Choice::new(
-                        &Appearance::ALL,
-                        |appearance| appearance.title().into(),
-                        |settings| settings.appearance.unwrap_or_default(),
-                        |settings, appearance| settings.appearance = Some(appearance),
-                    )
-                    .then(apply_theme_everywhere)
-                    .field(store, cx),
-                ))
-                .item(
-                    SettingItem::new(
-                        "介面縮放",
+        SettingPage::new(t!("settings.appearance.page"))
+            .icon(IconName::Palette)
+            .group(
+                SettingGroup::new()
+                    .item(SettingItem::new(
+                        t!("settings.appearance.title"),
                         Choice::new(
-                            &INTERFACE_SCALES,
-                            scale_title,
-                            |settings| settings.interface_scale,
-                            |settings, scale| settings.interface_scale = scale,
+                            &Appearance::ALL,
+                            Appearance::title,
+                            |settings| settings.appearance.unwrap_or_default(),
+                            |settings, appearance| settings.appearance = Some(appearance),
                         )
                         .then(apply_theme_everywhere)
                         .field(store, cx),
+                    ))
+                    .item(
+                        SettingItem::new(
+                            t!("settings.language.title"),
+                            Choice::new(
+                                &Language::ALL,
+                                Language::title,
+                                |settings| settings.language,
+                                |settings, language| settings.language = language,
+                            )
+                            .field(store, cx),
+                        )
+                        .description(SharedString::from(t!("settings.language.description"))),
                     )
-                    .description("文字、間距與控制項會一起縮放。"),
-                ),
-        )
+                    .item(
+                        SettingItem::new(
+                            t!("settings.scale.title"),
+                            Choice::new(
+                                &INTERFACE_SCALES,
+                                scale_title,
+                                |settings| settings.interface_scale,
+                                |settings, scale| settings.interface_scale = scale,
+                            )
+                            .then(apply_theme_everywhere)
+                            .field(store, cx),
+                        )
+                        .description(SharedString::from(t!("settings.scale.description"))),
+                    ),
+            )
     }
 
     fn editor_page(&self, cx: &App) -> SettingPage {
         let font = self.font.clone();
         let reset_font = self.font.clone();
         let store = self.store.clone();
-        SettingPage::new("編輯器")
+        SettingPage::new(t!("settings.editor.page"))
             .icon(IconName::ALargeSmall)
             .group(
                 SettingGroup::new()
                     .item(
                         SettingItem::new(
-                            "字型",
+                            t!("settings.font.title"),
                             SettingField::render(move |_, _, _| {
                                 Select::new(&font)
                                     .w_48()
-                                    .search_placeholder("搜尋字型")
+                                    .search_placeholder(t!("settings.font.search"))
                                     .menu_width(rems(16.))
                             })
                             .on_reset(
@@ -578,10 +623,10 @@ impl SettingsView {
                                 },
                             ),
                         )
-                        .description("用於 SQL 編輯器與結果儲存格。"),
+                        .description(SharedString::from(t!("settings.font.description"))),
                     )
                     .item(SettingItem::new(
-                        "字級",
+                        t!("settings.font_size.title"),
                         Choice::new(
                             &EDITOR_FONT_SIZES,
                             |size| font_size_title(size, Settings::default().editor_font_size),
@@ -596,26 +641,26 @@ impl SettingsView {
 
     fn query_page(&self, cx: &App) -> SettingPage {
         let store = &self.store;
-        SettingPage::new("查詢")
+        SettingPage::new(t!("settings.query.page"))
             .icon(IconName::SquareTerminal)
             .group(
                 SettingGroup::new()
                     .item(
                         SettingItem::new(
-                            "結果列數上限",
+                            t!("settings.row_limit.title"),
                             Choice::new(
                                 &ROW_LIMITS,
-                                |limit| count_title(limit as u64, "列"),
+                                |limit| rows_title(limit as u64),
                                 |settings| settings.row_limit,
                                 |settings, limit| settings.row_limit = limit,
                             )
                             .field(store, cx),
                         )
-                        .description("每個結果最多取回的列數，超過時會請伺服器停止。"),
+                        .description(SharedString::from(t!("settings.row_limit.description"))),
                     )
                     .item(
                         SettingItem::new(
-                            "逾時",
+                            t!("settings.query_timeout.title"),
                             Choice::new(
                                 &QUERY_TIMEOUTS,
                                 timeout_title,
@@ -624,55 +669,57 @@ impl SettingsView {
                             )
                             .field(store, cx),
                         )
-                        .description("語句執行超過這個時間，會請伺服器停止。"),
+                        .description(SharedString::from(t!("settings.query_timeout.description"))),
                     )
                     .item(
                         SettingItem::new(
-                            "歷史保留筆數",
+                            t!("settings.history_limit.title"),
                             Choice::new(
                                 &HISTORY_LIMITS,
-                                |limit| count_title(limit as u64, "筆"),
+                                |limit| entries_title(limit as u64),
                                 |settings| settings.history_limit,
                                 |settings, limit| settings.history_limit = limit,
                             )
                             .field(store, cx),
                         )
-                        .description("超過的舊紀錄會在下次執行查詢時刪除。"),
+                        .description(SharedString::from(t!("settings.history_limit.description"))),
                     ),
             )
     }
 
     fn table_page(&self, cx: &App) -> SettingPage {
         let store = &self.store;
-        SettingPage::new("資料表").icon(IconName::Table).group(
-            SettingGroup::new()
-                .item(
-                    SettingItem::new(
-                        "每頁列數",
-                        Choice::new(
-                            &PAGE_SIZES,
-                            |size| count_title(size, "列"),
-                            Settings::page_size,
-                            |settings, size| settings.table_page_size = Some(size),
+        SettingPage::new(t!("settings.table.page"))
+            .icon(IconName::Table)
+            .group(
+                SettingGroup::new()
+                    .item(
+                        SettingItem::new(
+                            t!("settings.page_size.title"),
+                            Choice::new(
+                                &PAGE_SIZES,
+                                rows_title,
+                                Settings::page_size,
+                                |settings, size| settings.table_page_size = Some(size),
+                            )
+                            .field(store, cx),
                         )
-                        .field(store, cx),
+                        .description(SharedString::from(t!("settings.page_size.description"))),
                     )
-                    .description("新開資料表分頁的預設值，分頁底部仍可個別切換。"),
-                )
-                .item(
-                    SettingItem::new(
-                        "載入逾時",
-                        Choice::new(
-                            &TABLE_TIMEOUTS,
-                            timeout_title,
-                            |settings| settings.table_timeout_secs,
-                            |settings, secs| settings.table_timeout_secs = secs,
+                    .item(
+                        SettingItem::new(
+                            t!("settings.table_timeout.title"),
+                            Choice::new(
+                                &TABLE_TIMEOUTS,
+                                timeout_title,
+                                |settings| settings.table_timeout_secs,
+                                |settings, secs| settings.table_timeout_secs = secs,
+                            )
+                            .field(store, cx),
                         )
-                        .field(store, cx),
-                    )
-                    .description("載入一頁資料或計算總列數的時間上限。"),
-                ),
-        )
+                        .description(SharedString::from(t!("settings.table_timeout.description"))),
+                    ),
+            )
     }
 }
 
@@ -700,14 +747,18 @@ pub fn open(store: Arc<Mutex<Store>>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let rem = window.rem_size();
         let width = (rem * 46.).min(window.viewport_size().width - rem * 2.);
-        dialog.title("設定").w(width).child(view.clone()).footer(
-            DialogFooter::new().child(div().flex_1()).child(
-                Button::new("settings-done")
-                    .primary()
-                    .label("完成")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            ),
-        )
+        dialog
+            .title(t!("settings.title"))
+            .w(width)
+            .child(view.clone())
+            .footer(
+                DialogFooter::new().child(div().flex_1()).child(
+                    Button::new("settings-done")
+                        .primary()
+                        .label(t!("settings.done"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
     });
 }
 
@@ -756,10 +807,13 @@ mod tests {
 
     #[test]
     fn time_limits_read_in_their_largest_whole_unit() {
-        assert_eq!(timeout_title(None), "無限制");
-        assert_eq!(timeout_title(Some(30)), "30 秒");
-        assert_eq!(timeout_title(Some(90)), "90 秒");
-        assert_eq!(timeout_title(Some(300)), "5 分鐘");
-        assert_eq!(timeout_title(Some(3600)), "1 小時");
+        // Tests run in the default locale, English.
+        assert_eq!(timeout_title(None), "No limit");
+        assert_eq!(timeout_title(Some(30)), "30 seconds");
+        assert_eq!(timeout_title(Some(60)), "1 minute");
+        assert_eq!(timeout_title(Some(90)), "90 seconds");
+        assert_eq!(timeout_title(Some(300)), "5 minutes");
+        assert_eq!(timeout_title(Some(3600)), "1 hour");
+        assert_eq!(timeout_title(Some(7200)), "2 hours");
     }
 }

@@ -4,14 +4,15 @@
 use std::{collections::HashMap, sync::Mutex};
 
 use dataforge_core::ConnectionId;
+use rust_i18n::t;
 
 const SERVICE: &str = "dataforge";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("系統鑰匙圈無法使用：{0}。可改用「每次連線時詢問密碼」")]
+    #[error("{}", t!("store.keyring_unavailable", error = .0))]
     Unavailable(String),
-    #[error("系統鑰匙圈錯誤：{0}")]
+    #[error("{}", t!("store.keyring", error = .0))]
     Other(String),
 }
 

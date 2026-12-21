@@ -43,3 +43,8 @@ tempfile = "3"
 # The editor's completion types; the version gpui-kit uses.
 lsp-types = { version = "0.97", features = ["proposed"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Interface text in English and Traditional Chinese; the version gpui-kit's
+# components use, so one locale switch covers both.
+rust-i18n = "4.2"
+# The system's preferred languages, for the language that follows the system.
+sys-locale = "0.3"

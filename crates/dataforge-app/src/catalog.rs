@@ -12,6 +12,7 @@ use std::sync::Arc;
 use dataforge_core::{ConnectionConfig, ConnectionId, DbKind};
 use dataforge_driver::{DriverError, Session, TableInfo, TableRef, TableStructure};
 use gpui_kit::*;
+use rust_i18n::t;
 
 use crate::connections::Connections;
 use crate::runtime;
@@ -181,7 +182,7 @@ impl Catalog {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), SharedString>> {
         let Some(config) = self.connections.read(cx).get(id).cloned() else {
-            return Task::ready(Err("找不到這個連線".into()));
+            return Task::ready(Err(t!("catalog.connection_not_found").into()));
         };
         let key = NodeKey::Connection(id);
         let ticket = self.ticket();
@@ -204,14 +205,14 @@ impl Catalog {
         cx.spawn(async move |this, cx| {
             let result = match job.await {
                 Ok(result) => result.map_err(message),
-                Err(err) => Err(format!("連線工作中斷：{err}").into()),
+                Err(err) => Err(t!("catalog.connect_task_failed", error = err).into()),
             };
             this.update(cx, |this, cx| {
                 if !this.is_current(&key, ticket) {
                     if let Ok((session, _)) = result {
                         runtime::spawn(session.close());
                     }
-                    return Err(SharedString::from("已取消"));
+                    return Err(SharedString::from(t!("catalog.canceled")));
                 }
                 let outcome = match result {
                     Ok((session, databases)) => {
@@ -229,7 +230,7 @@ impl Catalog {
                 cx.notify();
                 outcome
             })
-            .unwrap_or_else(|_| Err("視窗已關閉".into()))
+            .unwrap_or_else(|_| Err(t!("catalog.window_closed").into()))
         })
     }
 
@@ -280,7 +281,7 @@ impl Catalog {
             let load = match job.await {
                 Ok(Ok(children)) => Load::Loaded(children),
                 Ok(Err(err)) => Load::Failed(message(err)),
-                Err(err) => Load::Failed(format!("載入工作中斷：{err}").into()),
+                Err(err) => Load::Failed(t!("catalog.load_task_failed", error = err).into()),
             };
             this.update(cx, |this, cx| {
                 if this.is_current(&key, ticket) {
@@ -364,7 +365,7 @@ impl Catalog {
             let fetched = match job.await {
                 Ok(Ok(value)) => Fetch::Ready(value),
                 Ok(Err(err)) => Fetch::Failed(message(err)),
-                Err(err) => Fetch::Failed(format!("載入工作中斷：{err}").into()),
+                Err(err) => Fetch::Failed(t!("catalog.load_task_failed", error = err).into()),
             };
             this.update(cx, |this, cx| {
                 let entry = cache(this).get_mut(&key);

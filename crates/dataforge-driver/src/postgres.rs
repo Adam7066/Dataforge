@@ -2,6 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use dataforge_core::{ConnectionConfig, DbKind, SslMode};
 use futures_util::StreamExt as _;
+use rust_i18n::t;
 use tokio::sync::{Mutex, mpsc::UnboundedSender};
 use tokio_postgres::{
     CancelToken, Client, SimpleQueryMessage, config::SslMode as PgSslMode, error::ErrorPosition,
@@ -286,7 +287,13 @@ impl Session {
             )
             .await?
             .ok_or_else(|| {
-                DriverError::Postgres(format!("找不到資料表 {schema}.{}", table.name))
+                DriverError::Postgres(
+                    t!(
+                        "postgres.table_not_found",
+                        table = format!("{schema}.{}", table.name)
+                    )
+                    .into_owned(),
+                )
             })?;
         let reltuples: f64 = row.get(2);
         Ok(Relation {
@@ -771,13 +778,14 @@ fn query_error(error: tokio_postgres::Error, sql: &str) -> DriverError {
     if let Some(ErrorPosition::Original(position)) = db.position()
         && let Some(at) = describe_position(sql, *position as usize)
     {
-        message.push_str(&format!("（{at}）"));
+        message.push_str(&t!("postgres.at", at = at));
     }
     if let Some(detail) = db.detail() {
         message.push_str(&format!("\n{detail}"));
     }
     if let Some(hint) = db.hint() {
-        message.push_str(&format!("\n提示：{hint}"));
+        message.push('\n');
+        message.push_str(&t!("postgres.hint", hint = hint));
     }
     DriverError::Postgres(message)
 }

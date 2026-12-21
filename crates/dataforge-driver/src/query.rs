@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use rust_i18n::t;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::model::{Cell, ResultColumn, TableRef};
@@ -90,13 +91,13 @@ impl<'a> RowSender<'a> {
 }
 
 /// Where in `sql` the 1-based character `position` falls, as
-/// "第 L 行，第 C 字".
+/// "line L, column C".
 pub(crate) fn describe_position(sql: &str, position: usize) -> Option<String> {
     let mut line = 1;
     let mut column = 1;
     for (i, c) in sql.chars().enumerate() {
         if i + 1 == position {
-            return Some(format!("第 {line} 行，第 {column} 字"));
+            return Some(t!("query.position", line = line, column = column).into_owned());
         }
         if c == '\n' {
             line += 1;
@@ -117,15 +118,15 @@ mod tests {
         let sql = "SELECT\n  nope FROM t";
         assert_eq!(
             describe_position(sql, 1).as_deref(),
-            Some("第 1 行，第 1 字")
+            Some("line 1, column 1")
         );
         assert_eq!(
             describe_position(sql, 10).as_deref(),
-            Some("第 2 行，第 3 字")
+            Some("line 2, column 3")
         );
         assert_eq!(
             describe_position("é\nx", 3).as_deref(),
-            Some("第 2 行，第 1 字")
+            Some("line 2, column 1")
         );
         assert_eq!(describe_position(sql, 99), None);
     }

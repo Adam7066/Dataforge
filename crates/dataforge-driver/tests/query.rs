@@ -150,7 +150,7 @@ async fn postgres_errors_point_into_the_statement() {
     let failed = run(&conn, "SELECT id,\n  nope FROM users", 10).await;
     let message = failed.result.unwrap_err().to_string();
     assert!(message.contains("nope"), "{message}");
-    assert!(message.contains("第 2 行，第 3 字"), "{message}");
+    assert!(message.contains("line 2, column 3"), "{message}");
 }
 
 #[tokio::test]

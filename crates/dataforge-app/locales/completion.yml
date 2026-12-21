@@ -1,0 +1,17 @@
+_version: 2
+completion:
+  table:
+    en: Table
+    zh-TW: 資料表
+  view:
+    en: View
+    zh-TW: 檢視
+  schema:
+    en: Schema
+    zh-TW: 結構描述
+  database:
+    en: Database
+    zh-TW: 資料庫
+  function:
+    en: Function
+    zh-TW: 函式

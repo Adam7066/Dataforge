@@ -1,0 +1,20 @@
+_version: 2
+driver:
+  connect_timeout:
+    en: "Connection timed out (%{seconds} s)."
+    zh-TW: "連線逾時（%{seconds} 秒）"
+  query_timeout:
+    en: "Query timed out (%{seconds} s)."
+    zh-TW: "查詢逾時（%{seconds} 秒）"
+  cancelled:
+    en: Query cancelled.
+    zh-TW: 查詢已取消
+  ssh_unreachable:
+    en: "The SSH host couldn't reach %{host}:%{port}: %{reason}"
+    zh-TW: "SSH 主機連不到 %{host}:%{port}：%{reason}"
+  plan_unsupported:
+    en: This database doesn't support this kind of query plan.
+    zh-TW: 這個資料庫不支援這種查詢計畫
+  plan_unreadable:
+    en: "Couldn't read the query plan: %{error}"
+    zh-TW: "無法解讀查詢計畫：%{error}"
