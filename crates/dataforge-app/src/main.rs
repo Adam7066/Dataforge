@@ -4,7 +4,6 @@
 
 use gpui_kit::*;
 use rust_i18n::t;
-use tracing_subscriber::EnvFilter;
 
 // The same tables as the library's, for the text made here.
 rust_i18n::i18n!("locales", fallback = "en");
@@ -18,9 +17,7 @@ use dataforge_store::{KeyringSecrets, MemorySecrets, SecretStore, Store};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+    dataforge_app::logging::init();
     runtime::init();
     let (store, store_error) = open_store();
     // Before any text is made, the components' own included.

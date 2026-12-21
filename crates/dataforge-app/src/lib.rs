@@ -27,6 +27,7 @@ pub mod connections;
 mod history;
 mod inspector;
 pub mod language;
+pub mod logging;
 mod navigator;
 mod palette;
 mod password_prompt;
