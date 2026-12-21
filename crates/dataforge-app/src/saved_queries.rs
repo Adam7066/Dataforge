@@ -148,6 +148,25 @@ pub fn ask_name(
     ask_text(prompt, window, cx, done);
 }
 
+/// Ask for the name of a folder of connections. `done` gets the trimmed
+/// name; an empty name keeps the dialog open.
+pub fn ask_folder_name(
+    title: impl Into<SharedString>,
+    initial: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let prompt = TextPrompt {
+        title: title.into(),
+        placeholder: "資料夾名稱".into(),
+        hint: None,
+        initial: initial.into(),
+        allow_empty: false,
+    };
+    ask_text(prompt, window, cx, done);
+}
+
 /// Ask which folder to file a query in. `done` gets the trimmed name, empty
 /// for no folder.
 pub fn ask_folder(

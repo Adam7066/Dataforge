@@ -121,6 +121,11 @@ impl Inspector {
             .read(cx)
             .session(config.id)
             .map(|session| session.server_version().to_owned());
+        let layout = self.connections.read(cx).layout();
+        let folder = layout
+            .folder_of(config.id)
+            .and_then(|id| layout.folder(id))
+            .map(|folder| folder.name.clone());
         v_flex()
             .gap_3()
             .child(heading(config.name.clone(), config.kind.display_name(), cx))
@@ -140,7 +145,7 @@ impl Inspector {
                             )
                             .item("預設資料庫", optional(config.database.clone()), 1)
                     })
-                    .item("分組", optional(config.group.clone()), 1)
+                    .item("資料夾", optional(folder), 1)
                     .when(!config.kind.is_file(), |list| {
                         list.item("SSL", ssl, 1).item("密碼", password, 1)
                     })

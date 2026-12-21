@@ -6,7 +6,10 @@ mod secrets;
 
 use std::path::{Path, PathBuf};
 
-use dataforge_core::{ConnectionConfig, ConnectionId, QueryId, SavedQuery};
+use dataforge_core::layout::Entry;
+use dataforge_core::{
+    ConnectionConfig, ConnectionFolder, ConnectionId, FolderId, Layout, QueryId, SavedQuery,
+};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 pub use secrets::{KeyringSecrets, MemorySecrets, SecretError, SecretStore};
@@ -33,10 +36,18 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// Each entry upgrades the schema by one version; `PRAGMA user_version`
 /// records how many have run. Append only — never edit a shipped migration.
 const MIGRATIONS: &[&str] = &[
-    // 1: saved connections and a key/value table for UI state.
-    "CREATE TABLE connections (
+    // 1: saved connections, their navigator folders, and a key/value table
+    // for UI state. A folder and a top-level connection share `sort_order`;
+    // inside a folder, it orders the folder's connections.
+    "CREATE TABLE connection_folders (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        sort_order INTEGER NOT NULL
+    );
+    CREATE TABLE connections (
         id          TEXT PRIMARY KEY,
         config_json TEXT NOT NULL,
+        folder_id   TEXT REFERENCES connection_folders (id) ON DELETE SET NULL,
         sort_order  INTEGER NOT NULL,
         created_at  INTEGER NOT NULL,
         updated_at  INTEGER NOT NULL
@@ -175,7 +186,7 @@ impl Store {
         Ok(())
     }
 
-    /// All saved connections, in the order the user arranged them.
+    /// All saved connections. Their order is in [`Self::layout`].
     pub fn connections(&self) -> Result<Vec<ConnectionConfig>> {
         let mut stmt = self
             .db
@@ -184,17 +195,119 @@ impl Store {
         rows.map(|json| Ok(serde_json::from_str(&json?)?)).collect()
     }
 
-    /// Insert a new connection at the end, or update an existing one in place.
+    /// Insert a new connection at the end of the top level, or update an
+    /// existing one where it is.
     pub fn save_connection(&self, config: &ConnectionConfig) -> Result<()> {
         let json = serde_json::to_string(config)?;
         let now = now();
         self.db.execute(
             "INSERT INTO connections (id, config_json, sort_order, created_at, updated_at)
-             VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM connections), ?3, ?3)
+             VALUES (?1, ?2, (SELECT MAX(n) + 1 FROM (
+                 SELECT COALESCE(MAX(sort_order), 0) AS n FROM connections WHERE folder_id IS NULL
+                 UNION ALL SELECT COALESCE(MAX(sort_order), 0) FROM connection_folders)), ?3, ?3)
              ON CONFLICT (id) DO UPDATE SET config_json = excluded.config_json,
                                             updated_at = excluded.updated_at",
             params![config.id.to_string(), json, now],
         )?;
+        Ok(())
+    }
+
+    /// Where the connections and their folders sit.
+    pub fn layout(&self) -> Result<Layout> {
+        // (sort_order, created_at) orders the top level; a folder has no
+        // created_at, so it sorts before a connection with the same order.
+        let mut top: Vec<((i64, i64), Entry)> = Vec::new();
+        let mut folders = self
+            .db
+            .prepare("SELECT id, name, sort_order FROM connection_folders")?;
+        let folders = folders.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        for row in folders {
+            let (id, name, order): (String, String, i64) = row?;
+            let Ok(id) = id.parse() else { continue };
+            let folder = ConnectionFolder {
+                id: FolderId(id),
+                name,
+                connections: Vec::new(),
+            };
+            top.push(((order, i64::MIN), Entry::Folder(folder)));
+        }
+        let mut connections = self.db.prepare(
+            "SELECT id, folder_id, sort_order, created_at FROM connections
+             ORDER BY sort_order, created_at",
+        )?;
+        let connections = connections.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                (row.get(2)?, row.get(3)?),
+            ))
+        })?;
+        let mut members: Vec<(FolderId, ConnectionId)> = Vec::new();
+        for row in connections {
+            let (id, folder, key) = row?;
+            let Ok(id) = id.parse() else { continue };
+            let connection = ConnectionId(id);
+            match folder.and_then(|folder| folder.parse().ok()) {
+                Some(folder) => members.push((FolderId(folder), connection)),
+                None => top.push((key, Entry::Connection(connection))),
+            }
+        }
+        top.sort_by_key(|(key, _)| *key);
+        let mut layout = Layout {
+            entries: top.into_iter().map(|(_, entry)| entry).collect(),
+        };
+        for (folder, connection) in members {
+            if !layout.place(connection, Some(folder)) {
+                // Its folder is gone: keep it at the top level.
+                layout.place(connection, None);
+            }
+        }
+        Ok(layout)
+    }
+
+    /// Save where everything sits. Folders missing from `layout` are
+    /// deleted; connections missing from it are left alone.
+    pub fn save_layout(&self, layout: &Layout) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut kept = Vec::new();
+        {
+            let mut folder = tx.prepare(
+                "INSERT INTO connection_folders (id, name, sort_order) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name,
+                                                sort_order = excluded.sort_order",
+            )?;
+            let mut connection =
+                tx.prepare("UPDATE connections SET folder_id = ?2, sort_order = ?3 WHERE id = ?1")?;
+            for (index, entry) in layout.entries.iter().enumerate() {
+                match entry {
+                    Entry::Connection(id) => {
+                        connection.execute(params![
+                            id.to_string(),
+                            None::<String>,
+                            index as i64
+                        ])?;
+                    }
+                    Entry::Folder(f) => {
+                        let id = f.id.to_string();
+                        folder.execute(params![id, f.name, index as i64])?;
+                        for (index, member) in f.connections.iter().enumerate() {
+                            connection.execute(params![member.to_string(), id, index as i64])?;
+                        }
+                        kept.push(id);
+                    }
+                }
+            }
+        }
+        let existing: Vec<String> = tx
+            .prepare("SELECT id FROM connection_folders")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        for id in existing.iter().filter(|id| !kept.contains(id)) {
+            tx.execute("DELETE FROM connection_folders WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -515,6 +628,52 @@ mod tests {
 
         store.delete_query(report.id).unwrap();
         assert_eq!(store.saved_queries().unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn layouts_round_trip_and_new_connections_go_last() {
+        let (_dir, store) = temp_store();
+        let configs: Vec<_> = (0..4)
+            .map(|_| ConnectionConfig::new(DbKind::Postgres))
+            .collect();
+        for config in &configs[..3] {
+            store.save_connection(config).unwrap();
+        }
+        let ids: Vec<_> = configs.iter().map(|c| c.id).collect();
+        let mut layout = store.layout().unwrap();
+        assert_eq!(layout.order(), ids[..3]);
+
+        let prod = layout.add_folder("prod".into());
+        layout.place(ids[0], Some(prod));
+        let empty = layout.add_folder("empty".into());
+        layout.move_item(
+            dataforge_core::layout::Item::Folder(empty),
+            dataforge_core::layout::Target::Before(dataforge_core::layout::Item::Connection(
+                ids[1],
+            )),
+        );
+        store.save_layout(&layout).unwrap();
+        assert_eq!(store.layout().unwrap(), layout);
+
+        // A new connection lands after everything at the top level.
+        store.save_connection(&configs[3]).unwrap();
+        layout.sync(&ids);
+        assert_eq!(store.layout().unwrap(), layout);
+
+        // A folder left out is deleted; its connections fall to the top.
+        assert!(layout.delete_folder(prod));
+        let mut stale = layout.clone();
+        stale.add_folder("gone".into());
+        store.save_layout(&stale).unwrap();
+        store.save_layout(&layout).unwrap();
+        assert_eq!(store.layout().unwrap(), layout);
+        let folders: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM connection_folders", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(folders, 1);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! so a failed save keeps the dialog open with the user's input intact.
 
 use dataforge_core::{
-    ConnectionColor, ConnectionConfig, ConnectionId, DbKind, PasswordMode, SslMode,
+    ConnectionColor, ConnectionConfig, ConnectionId, DbKind, FolderId, PasswordMode, SslMode,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, WindowExt as _,
@@ -68,7 +68,7 @@ pub struct ConnectionForm {
     username: Entity<InputState>,
     password: Entity<InputState>,
     database: Entity<InputState>,
-    group: Entity<InputState>,
+    folder: Entity<SelectState<Vec<FolderChoice>>>,
     color: Entity<SelectState<Vec<ColorChoice>>>,
     password_mode: PasswordMode,
     ssl_mode: SslMode,
@@ -145,6 +145,25 @@ impl SelectItem for ColorChoice {
     }
 }
 
+/// A navigator folder to put the connection in, or none.
+#[derive(Clone)]
+struct FolderChoice {
+    id: Option<FolderId>,
+    name: SharedString,
+}
+
+impl SelectItem for FolderChoice {
+    type Value = Option<FolderId>;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Option<FolderId> {
+        &self.id
+    }
+}
+
 fn ssl_label(mode: SslMode) -> &'static str {
     match mode {
         SslMode::Disable => "停用",
@@ -165,14 +184,30 @@ impl ConnectionForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (base, is_new, password_source) = match mode {
-            FormMode::New => (ConnectionConfig::new(DbKind::MySql), true, None),
+        let layout = connections.read(cx).layout();
+        let (base, is_new, password_source, folder) = match mode {
+            FormMode::New(folder) => (ConnectionConfig::new(DbKind::MySql), true, None, folder),
             FormMode::Edit(config) => {
                 let id = config.id;
-                (config, false, Some(id))
+                (config, false, Some(id), layout.folder_of(id))
             }
-            FormMode::Copy { config, original } => (config, true, Some(original)),
+            FormMode::Copy { config, original } => {
+                (config, true, Some(original), layout.folder_of(original))
+            }
         };
+        let folders: Vec<FolderChoice> = std::iter::once(FolderChoice {
+            id: None,
+            name: "不放資料夾".into(),
+        })
+        .chain(layout.folders().map(|folder| FolderChoice {
+            id: Some(folder.id),
+            name: folder.name.clone().into(),
+        }))
+        .collect();
+        let folder_index = folders
+            .iter()
+            .position(|choice| choice.id == folder)
+            .unwrap_or(0);
         let input =
             |value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
                 let value = value.to_owned();
@@ -213,12 +248,9 @@ impl ConnectionForm {
                     .placeholder(password_placeholder)
             }),
             database: input(base.database.as_deref().unwrap_or(""), "選填", window, cx),
-            group: input(
-                base.group.as_deref().unwrap_or(""),
-                "選填，例如 production",
-                window,
-                cx,
-            ),
+            folder: cx.new(|cx| {
+                SelectState::new(folders, Some(IndexPath::new(folder_index)), window, cx)
+            }),
             color: cx
                 .new(|cx| SelectState::new(colors, color_index.map(IndexPath::new), window, cx)),
             kind: base.kind,
@@ -342,7 +374,6 @@ impl ConnectionForm {
             password_mode: self.password_mode,
             database: non_empty(self.database.read(cx).value()),
             ssl_mode: self.ssl_mode,
-            group: non_empty(self.group.read(cx).value()),
             color,
             read_only: self.read_only,
             ..self.base.clone()
@@ -380,7 +411,6 @@ impl ConnectionForm {
             password_mode: PasswordMode::AskEveryTime,
             database: None,
             ssl_mode: SslMode::default(),
-            group: non_empty(self.group.read(cx).value()),
             color,
             read_only: self.read_only,
             ..self.base.clone()
@@ -506,6 +536,7 @@ impl ConnectionForm {
             Task::ready(Ok(self.typed_password(cx)))
         };
         let connections = self.connections.clone();
+        let folder = self.folder.read(cx).selected_value().copied().flatten();
         self.saving = true;
         self.save_error = None;
         cx.notify();
@@ -517,7 +548,9 @@ impl ConnectionForm {
                     None => PasswordChange::Keep,
                 };
                 connections
-                    .update(cx, |connections, cx| connections.save(config, change, cx))
+                    .update(cx, |connections, cx| {
+                        connections.save(config, change, folder, cx)
+                    })
                     .await
             }
             .await;
@@ -614,9 +647,9 @@ impl Render for ConnectionForm {
                         )
                         .child(
                             Field::new()
-                                .label("分組")
+                                .label("資料夾")
                                 .col_span(2)
-                                .child(Input::new(&self.group).id("connection-group")),
+                                .child(Select::new(&self.folder).id("connection-folder")),
                         )
                     })
                     .when(!file, |form| {
@@ -668,8 +701,8 @@ impl Render for ConnectionForm {
                         )
                         .child(
                             Field::new()
-                                .label("分組")
-                                .child(Input::new(&self.group).id("connection-group")),
+                                .label("資料夾")
+                                .child(Select::new(&self.folder).id("connection-folder")),
                         )
                         .child(
                             Field::new().label("SSL").col_span(2).child(
@@ -715,7 +748,8 @@ impl Render for ConnectionForm {
 }
 
 enum FormMode {
-    New,
+    /// A new connection, put in the folder given.
+    New(Option<FolderId>),
     Edit(ConnectionConfig),
     Copy {
         config: ConnectionConfig,
@@ -723,16 +757,18 @@ enum FormMode {
     },
 }
 
-/// Open the dialog to create a connection, or to edit `existing`.
+/// Open the dialog to edit `existing`, or to create a connection in
+/// `folder` when there is none.
 pub fn open(
     connections: Entity<Connections>,
     existing: Option<ConnectionConfig>,
+    folder: Option<FolderId>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let (title, mode) = match existing {
         Some(config) => ("編輯連線", FormMode::Edit(config)),
-        None => ("新增連線", FormMode::New),
+        None => ("新增連線", FormMode::New(folder)),
     };
     open_form(connections, title, mode, window, cx);
 }

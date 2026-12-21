@@ -6,12 +6,18 @@
 //! for the password when none is stored), a database or schema lists its
 //! children. Expansion state lives here, keyed by item id, so it survives the
 //! rebuilds.
+//!
+//! Connections and their folders are arranged by dragging rows: next to
+//! another row, into a folder, or below the last row.
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::time::Duration;
 
+use dataforge_core::layout::{Entry, Item, Target};
 use dataforge_core::{
-    ConnectionColor, ConnectionConfig, ConnectionId, DbKind, PasswordMode, QueryId, SavedQuery,
+    ConnectionColor, ConnectionConfig, ConnectionId, DbKind, FolderId, Layout, PasswordMode,
+    QueryId, SavedQuery,
 };
 use dataforge_driver::{TableInfo, TableKind, TableRef, is_system_namespace};
 use gpui_kit::assets::IconName;
@@ -21,7 +27,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::PopupMenuItem,
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     notification::Notification,
     spinner::Spinner,
     tree::{Tree, TreeEvent, TreeItem, TreeState},
@@ -33,13 +39,43 @@ use gpui_kit::*;
 use crate::catalog::{Catalog, Children, Load, NodeKey};
 use crate::connections::Connections;
 use crate::password_prompt;
-use crate::saved_queries::SavedQueries;
+use crate::saved_queries::{self, SavedQueries};
 
 /// Indent per tree level. Matches the `lg` spacing token (16 px).
 const TREE_INDENT: f32 = 16.;
 /// The chevron column, so rows with and without one line up.
 const CHEVRON_WIDTH: f32 = 12.;
 const COLOR_DOT: f32 = 8.;
+/// The line showing where a dragged row will land.
+const DROP_LINE: f32 = 2.;
+/// The share of a folder row's height, at its top and bottom, that drops
+/// next to the folder rather than into it.
+const FOLDER_EDGE: f32 = 0.25;
+/// While dragging, how close to the tree's top or bottom edge the pointer
+/// must be to scroll it: about one row.
+const EDGE_SCROLL_ZONE: f32 = 32.;
+/// The fastest the tree scrolls while dragging, per step, at the very edge.
+const EDGE_SCROLL_STEP: f32 = 12.;
+/// How often the tree scrolls while the pointer rests near an edge.
+const EDGE_SCROLL_EVERY: Duration = Duration::from_millis(16);
+
+/// How far to scroll per step with the pointer at `y` in a tree spanning
+/// `top..bottom`: negative to scroll up, faster the nearer the edge, zero
+/// away from both.
+fn edge_scroll_step(top: Pixels, bottom: Pixels, y: Pixels) -> f32 {
+    let zone = px(EDGE_SCROLL_ZONE);
+    let speed = |distance: Pixels| EDGE_SCROLL_STEP * (1. - (distance / zone).clamp(0., 1.));
+    if y - top < zone {
+        -speed(y - top)
+    } else if bottom - y < zone {
+        speed(bottom - y)
+    } else {
+        0.
+    }
+}
+
+/// How far below and right of the pointer the drag preview sits.
+const DRAG_PREVIEW_GAP: f32 = 12.;
 
 /// Where in a connection a tree node sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +139,8 @@ pub enum NavigatorEvent {
         connection: Option<ConnectionId>,
         name: String,
     },
-    NewConnection,
+    /// Add a connection, in a folder or at the top level.
+    NewConnection(Option<FolderId>),
     Edit(ConnectionId),
     Duplicate(ConnectionId),
     Delete(ConnectionId),
@@ -120,7 +157,8 @@ enum Status {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
-    Group,
+    /// A folder of connections.
+    ConnectionFolder(FolderId),
     Connection(ConnectionId),
     Database {
         key: NodeKey,
@@ -153,6 +191,10 @@ fn connection_item_id(id: ConnectionId) -> SharedString {
     format!("conn/{id}").into()
 }
 
+fn folder_item_id(id: FolderId) -> SharedString {
+    format!("folder/{id}").into()
+}
+
 /// Ids below a connection extend their parent's, so they are unique and
 /// stable across rebuilds. The separator cannot appear in a name.
 fn child_id(parent: &str, tag: char, name: &str) -> SharedString {
@@ -170,6 +212,19 @@ struct Built {
     collapsed: Vec<SharedString>,
 }
 
+impl Built {
+    /// The bottom row of the tree as shown.
+    fn last_row(&self) -> Option<SharedString> {
+        let mut item = self.items.last()?;
+        while item.is_expanded()
+            && let Some(child) = item.children.last()
+        {
+            item = child;
+        }
+        Some(item.id.clone())
+    }
+}
+
 struct Builder<'a> {
     loads: &'a HashMap<NodeKey, Load>,
     queries: &'a [SavedQuery],
@@ -181,31 +236,37 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn build(mut self, connections: &[ConnectionConfig]) -> Built {
-        // Connections without a group first, then one folder per group.
-        let mut groups: BTreeMap<&str, Vec<&ConnectionConfig>> = BTreeMap::new();
-        for config in connections {
-            match config.group.as_deref() {
-                Some(group) => groups.entry(group).or_default().push(config),
-                None => {
-                    let item = self.connection(config);
-                    self.out.items.push(item);
+    /// The tree for `connections`, arranged as `layout` says.
+    fn build(mut self, layout: &Layout, connections: &[ConnectionConfig]) -> Built {
+        let config = |id: &ConnectionId| connections.iter().find(|config| config.id == *id);
+        for entry in &layout.entries {
+            let item = match entry {
+                Entry::Connection(id) => match config(id) {
+                    Some(config) => self.connection(config),
+                    None => continue,
+                },
+                Entry::Folder(folder) => {
+                    let id = folder_item_id(folder.id);
+                    self.add(&id, Row::ConnectionFolder(folder.id), None);
+                    let mut children: Vec<_> = folder
+                        .connections
+                        .iter()
+                        .filter_map(config)
+                        .map(|config| self.connection(config))
+                        .collect();
+                    if children.is_empty() {
+                        let empty = child_id(&id, '!', "");
+                        self.add(&empty, Row::Status(Status::Empty), None);
+                        children.push(TreeItem::new(empty, "（空）").disabled(true));
+                    }
+                    let expanded = self.is_expanded(&id, true);
+                    TreeItem::new(id, folder.name.clone())
+                        .folder(true)
+                        .expanded(expanded)
+                        .children(children)
                 }
-            }
-        }
-        for (group, members) in groups {
-            let id: SharedString = format!("group/{group}").into();
-            self.add(&id, Row::Group, None);
-            let children: Vec<_> = members
-                .into_iter()
-                .map(|config| self.connection(config))
-                .collect();
-            let expanded = self.is_expanded(&id, true);
-            self.out.items.push(
-                TreeItem::new(id, group.to_owned())
-                    .expanded(expanded)
-                    .children(children),
-            );
+            };
+            self.out.items.push(item);
         }
         // Queries whose connection was deleted.
         let orphans: Vec<&SavedQuery> = self
@@ -545,6 +606,60 @@ pub(crate) fn color_of(color: ConnectionColor, cx: &App) -> Option<Hsla> {
     })
 }
 
+/// Where the drop indicator is drawn on a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Above,
+    Below,
+    /// Over the whole row: into the folder.
+    Onto,
+    /// Below the bottom row, from the top level's indent: the end of it.
+    End,
+}
+
+/// Where a dragged row would land, and the row that shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct DropHint {
+    row: SharedString,
+    mark: Mark,
+    target: Target,
+}
+
+/// A connection or folder being dragged; also its drag preview.
+#[derive(Clone)]
+struct Dragged {
+    item: Item,
+    label: SharedString,
+    icon: IconName,
+    /// Where the pointer grabbed the row. The preview is drawn from the
+    /// row's corner, so this moves it beside the pointer, off the row the
+    /// pointer is over.
+    grab: Point<Pixels>,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let pill = h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_sm()
+            .shadow_md()
+            .child(Icon::new(self.icon).small())
+            .child(self.label.clone());
+        div()
+            .pl(self.grab.x + px(DRAG_PREVIEW_GAP))
+            .pt(self.grab.y + px(DRAG_PREVIEW_GAP))
+            .child(pill)
+    }
+}
+
 /// What a row's menu item does to the navigator.
 type MenuAction = Box<dyn Fn(&mut Navigator, &mut Window, &mut Context<Navigator>)>;
 
@@ -564,6 +679,18 @@ pub struct Navigator {
     /// Watches an open password prompt, to collapse its connection when the
     /// prompt is dismissed.
     prompt: Option<Subscription>,
+    /// Where a dragged row would land, while one is over the tree.
+    drop_hint: Option<DropHint>,
+    /// The bottom row, and where it ends once a drag has measured it:
+    /// below it, a drop goes to the end of the top level.
+    last_row: Option<SharedString>,
+    last_row_bottom: Option<Pixels>,
+    /// A row to select once the tree has it, such as a new folder.
+    pending_select: Option<SharedString>,
+    /// Pixels per step to scroll by while a drag rests near an edge, and
+    /// whether the task stepping it is running.
+    edge_scroll: f32,
+    edge_scrolling: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -610,6 +737,12 @@ impl Navigator {
             selected: None,
             selection: None,
             prompt: None,
+            drop_hint: None,
+            last_row: None,
+            last_row_bottom: None,
+            pending_select: None,
+            edge_scroll: 0.,
+            edge_scrolling: false,
             _subscriptions: vec![selection, expansion, saved, loaded, queries, searched],
         };
         this.rebuild(cx);
@@ -658,8 +791,13 @@ impl Navigator {
             filter: &self.filter,
             out: Built::default(),
         }
-        .build(self.connections.read(cx).items());
+        .build(
+            self.connections.read(cx).layout(),
+            self.connections.read(cx).items(),
+        );
 
+        self.last_row = built.last_row();
+        self.last_row_bottom = None;
         for id in built.collapsed {
             self.expanded.insert(id, false);
         }
@@ -678,6 +816,12 @@ impl Navigator {
             self.selected = None;
             self.selection = None;
             cx.emit(NavigatorEvent::Selected(None));
+        }
+        if let Some(id) = self
+            .pending_select
+            .take_if(|id| self.nodes.contains_key(id))
+        {
+            self.select_item(&id, cx);
         }
         if !built.to_load.is_empty() {
             self.catalog.update(cx, |catalog, cx| {
@@ -842,6 +986,254 @@ impl Navigator {
             .update(cx, |catalog, cx| catalog.refresh(key, cx));
     }
 
+    /// Change where connections and folders sit, reporting a failure.
+    fn arrange(
+        &mut self,
+        change: impl FnOnce(&mut Layout) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self
+            .connections
+            .update(cx, |connections, cx| connections.arrange(change, cx));
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = task.await {
+                cx.update(|window, cx| {
+                    window
+                        .push_notification(Notification::error(err).title("無法調整連線的位置"), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Ask for a name and add an empty folder at the end of the top level.
+    pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        saved_queries::ask_folder_name(
+            "新增資料夾",
+            "",
+            window,
+            cx,
+            move |name, window, cx| {
+                this.update(cx, |this, cx| {
+                    let mut created = None;
+                    this.arrange(
+                        |layout| {
+                            created = Some(layout.add_folder(name));
+                            true
+                        },
+                        window,
+                        cx,
+                    );
+                    if let Some(folder) = created {
+                        let id = folder_item_id(folder);
+                        this.expanded.insert(id.clone(), true);
+                        this.pending_select = Some(id);
+                    }
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn rename_folder(&mut self, id: FolderId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self
+            .connections
+            .read(cx)
+            .layout()
+            .folder(id)
+            .map(|folder| folder.name.clone())
+        else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        saved_queries::ask_folder_name(
+            "重新命名資料夾",
+            current,
+            window,
+            cx,
+            move |name, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.arrange(|layout| layout.rename_folder(id, name), window, cx)
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// The connection or folder a row shows.
+    fn item_of(&self, row: &SharedString) -> Option<Item> {
+        match self.nodes.get(row)?.row {
+            Row::Connection(id) => Some(Item::Connection(id)),
+            Row::ConnectionFolder(id) => Some(Item::Folder(id)),
+            _ => None,
+        }
+    }
+
+    /// Follow a drag across a row: `bounds` are the row's, `position` the
+    /// pointer's. Every row hears every move; only the one under the
+    /// pointer sets the hint.
+    fn drag_over_row(
+        &mut self,
+        row: SharedString,
+        expanded: bool,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        dragged: Item,
+        cx: &mut Context<Self>,
+    ) {
+        if self.last_row.as_ref() == Some(&row) {
+            self.last_row_bottom = Some(bounds.bottom());
+        }
+        if !bounds.contains(&position) {
+            return;
+        }
+        let fraction = (position.y - bounds.top()) / bounds.size.height;
+        let hint = self.item_of(&row).and_then(|over| {
+            let before = (Mark::Above, Target::Before(over));
+            let after = (Mark::Below, Target::After(over));
+            let (mark, target) = match over {
+                // An open folder's lower edge is its first child's place.
+                Item::Folder(_) if fraction < FOLDER_EDGE => before,
+                Item::Folder(_) if fraction > 1. - FOLDER_EDGE && !expanded => after,
+                Item::Folder(folder) => match dragged {
+                    Item::Connection(_) => (Mark::Onto, Target::Into(folder)),
+                    Item::Folder(_) if fraction < 0.5 => before,
+                    Item::Folder(_) if !expanded => after,
+                    Item::Folder(_) => return None,
+                },
+                Item::Connection(_) if fraction < 0.5 => before,
+                Item::Connection(_) => after,
+            };
+            Some(DropHint {
+                row: row.clone(),
+                mark,
+                target,
+            })
+        });
+        self.set_drop_hint(hint, dragged, cx);
+    }
+
+    /// Follow a drag across the tree as a whole, which hears each move
+    /// before its rows: outside, nothing is hinted; below the bottom row, a
+    /// drop goes to the end of the top level.
+    fn drag_over_tree(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        dragged: Item,
+        cx: &mut Context<Self>,
+    ) {
+        let inside = bounds.contains(&position);
+        self.edge_scroll = if inside {
+            edge_scroll_step(bounds.top(), bounds.bottom(), position.y)
+        } else {
+            0.
+        };
+        if self.edge_scroll != 0. && !self.edge_scrolling {
+            self.edge_scrolling = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(EDGE_SCROLL_EVERY).await;
+                    let more = this.update(cx, |this, cx| this.edge_scroll_tick(cx));
+                    if !more.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        if !inside {
+            self.set_drop_hint(None, dragged, cx);
+        } else if self
+            .last_row_bottom
+            .is_some_and(|bottom| position.y > bottom)
+        {
+            let hint = self.last_row.clone().map(|row| DropHint {
+                row,
+                mark: Mark::End,
+                target: Target::End,
+            });
+            self.set_drop_hint(hint, dragged, cx);
+        }
+    }
+
+    /// Scroll one step while a drag rests near an edge; false once it has
+    /// moved away or ended. Rows move under a still pointer as the tree
+    /// scrolls, so the hint is dropped until the pointer moves again.
+    fn edge_scroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.edge_scroll == 0. || !cx.has_active_drag() {
+            self.edge_scroll = 0.;
+            self.edge_scrolling = false;
+            return false;
+        }
+        let handle = self
+            .tree
+            .read(cx)
+            .scroll_handle()
+            .0
+            .borrow()
+            .base_handle
+            .clone();
+        let offset = handle.offset();
+        // Offsets run from 0 at the top to -max at the bottom.
+        let y = (offset.y - px(self.edge_scroll))
+            .round()
+            .clamp(-handle.max_offset().y, px(0.));
+        if y != offset.y {
+            handle.set_offset(point(offset.x, y));
+            self.drop_hint = None;
+            self.last_row_bottom = None;
+            cx.notify();
+        }
+        true
+    }
+
+    fn set_drop_hint(&mut self, hint: Option<DropHint>, dragged: Item, cx: &mut Context<Self>) {
+        let layout = self.connections.read(cx).layout();
+        let hint = hint.filter(|hint| layout.can_move(dragged, hint.target));
+        if hint != self.drop_hint {
+            self.drop_hint = hint;
+            cx.notify();
+        }
+    }
+
+    fn drop_dragged(&mut self, dragged: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hint) = self.drop_hint.take() else {
+            return;
+        };
+        cx.notify();
+        if let Target::Into(folder) = hint.target {
+            self.expanded.insert(folder_item_id(folder), true);
+        }
+        self.arrange(|layout| layout.move_item(dragged, hint.target), window, cx);
+    }
+
+    /// The menu for the navigator's blank area, below or without rows.
+    fn blank_menu(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let target = cx.entity().downgrade();
+        move |menu, _, _| {
+            let (new_connection, new_folder) = (target.clone(), target.clone());
+            menu.item(PopupMenuItem::new("新增連線…").on_click(move |_, _, cx| {
+                new_connection
+                    .update(cx, |_, cx| cx.emit(NavigatorEvent::NewConnection(None)))
+                    .ok();
+            }))
+            .item(
+                PopupMenuItem::new("新增資料夾…").on_click(move |_, window, cx| {
+                    new_folder
+                        .update(cx, |this, cx| this.new_folder(window, cx))
+                        .ok();
+                }),
+            )
+        }
+    }
+
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let connections = self.connections.read(cx);
         let message: SharedString = match (connections.is_loaded(), connections.load_error()) {
@@ -864,8 +1256,11 @@ impl Navigator {
                     .outline()
                     .icon(IconName::Plus)
                     .label("新增連線")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::NewConnection))),
+                    .on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(NavigatorEvent::NewConnection(None))),
+                    ),
             )
+            .context_menu(self.blank_menu(cx))
             .into_any_element()
     }
 
@@ -877,8 +1272,12 @@ impl Navigator {
         let menu_catalog = self.catalog.downgrade();
         let menu_target = cx.entity().downgrade();
         let open_target = cx.entity().downgrade();
+        let drag_target = cx.entity().downgrade();
+        let tree_target = cx.entity().downgrade();
+        let drop_target = cx.entity().downgrade();
+        let drop_hint = self.drop_hint.clone();
 
-        Tree::new(&self.tree, move |_, entry, _, _, cx| {
+        let tree = Tree::new(&self.tree, move |_, entry, _, _, cx| {
             let item_id = entry.item().id.clone();
             let node = nodes.get(&item_id);
             let row = node.map(|node| &node.row);
@@ -948,7 +1347,7 @@ impl Navigator {
                     label_color = Some(muted);
                     None
                 }
-                Some(Row::Group | Row::Folder | Row::QueryFolder { .. }) | None => {
+                Some(Row::ConnectionFolder(_) | Row::Folder | Row::QueryFolder { .. }) | None => {
                     Some(Icon::new(IconName::Folder).small().into_any_element())
                 }
             };
@@ -960,7 +1359,80 @@ impl Navigator {
                 _ => None,
             });
             let open_target = open_target.clone();
+            let indent = px(TREE_INDENT * entry.depth() as f32) + px(8.);
+
+            // Connections and folders can be dragged; every row follows a
+            // drag, to say where it would land.
+            let dragged = node.and_then(|node| {
+                let (item, icon) = match node.row {
+                    Row::Connection(id) => (Item::Connection(id), IconName::Server),
+                    Row::ConnectionFolder(id) => (Item::Folder(id), IconName::Folder),
+                    _ => return None,
+                };
+                Some(Dragged {
+                    item,
+                    label: entry.item().label.clone(),
+                    icon,
+                    grab: Point::default(),
+                })
+            });
+            let drag_move = {
+                let target = drag_target.clone();
+                let row = item_id.clone();
+                let expanded = entry.is_expanded();
+                move |event: &DragMoveEvent<Dragged>, _: &mut Window, cx: &mut App| {
+                    let dragged = event.drag(cx).item;
+                    target
+                        .update(cx, |this, cx| {
+                            this.drag_over_row(
+                                row.clone(),
+                                expanded,
+                                event.bounds,
+                                event.event.position,
+                                dragged,
+                                cx,
+                            )
+                        })
+                        .ok();
+                }
+            };
+            let theme = cx.theme();
+            let mark = drop_hint
+                .as_ref()
+                .filter(|hint| cx.has_active_drag() && hint.row == item_id)
+                .map(|hint| {
+                    let line = || {
+                        div()
+                            .absolute()
+                            .right_3()
+                            .h(px(DROP_LINE))
+                            .rounded_full()
+                            .bg(theme.drag_border)
+                    };
+                    match hint.mark {
+                        Mark::Above => line().left(indent).top_0(),
+                        Mark::Below => line().left(indent).bottom_0(),
+                        Mark::End => line().left(px(8.)).bottom_0(),
+                        Mark::Onto => div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.drag_border)
+                            .bg(theme.drop_target),
+                    }
+                });
+
             ListItem::new(item_id)
+                .when_some(dragged, |item, dragged| {
+                    item.on_drag(dragged, |dragged, grab, _, cx| {
+                        cx.new(|_| Dragged {
+                            grab,
+                            ..dragged.clone()
+                        })
+                    })
+                })
+                .on_drag_move(drag_move)
                 .when_some(open, |item, event| {
                     let event = Rc::new(event);
                     item.on_click(move |click, _, cx| {
@@ -972,9 +1444,14 @@ impl Navigator {
                         }
                     })
                 })
-                .pl(px(TREE_INDENT * entry.depth() as f32) + px(8.))
+                // The indent is the content's, not the row's: a row's
+                // absolute children are placed from inside its padding, and
+                // the drop marks measure from the row's edge.
+                .px_0()
                 .child(
                     h_flex()
+                        .pl(indent)
+                        .pr_3()
                         .gap_1()
                         .child(chevron)
                         .children(icon)
@@ -988,6 +1465,7 @@ impl Navigator {
                         )
                         .children(dot),
                 )
+                .children(mark)
         })
         .context_menu(move |_, entry, menu, _, cx| {
             let Some(node) = menu_nodes.get(&entry.item().id) else {
@@ -1058,6 +1536,27 @@ impl Navigator {
                         .separator()
                         .item(action("刪除…", emit(NavigatorEvent::Delete)).danger())
                 }
+                Row::ConnectionFolder(folder) => {
+                    let folder = *folder;
+                    menu.item(action(
+                        "新增連線…",
+                        Box::new(move |_, _, cx| {
+                            cx.emit(NavigatorEvent::NewConnection(Some(folder)))
+                        }),
+                    ))
+                    .separator()
+                    .item(action(
+                        "重新命名…",
+                        Box::new(move |this, window, cx| this.rename_folder(folder, window, cx)),
+                    ))
+                    .separator()
+                    .item(action(
+                        "刪除資料夾",
+                        Box::new(move |this, window, cx| {
+                            this.arrange(|layout| layout.delete_folder(folder), window, cx)
+                        }),
+                    ))
+                }
                 Row::Database { key, .. } | Row::Schema { key, .. }
                     if connected(key.connection()) =>
                 {
@@ -1115,14 +1614,38 @@ impl Navigator {
                 }
                 _ => menu,
             }
-        })
-        .into_any_element()
+        });
+
+        // The tree as a whole hears a drag before its rows do, and takes
+        // the drop wherever the rows pointed.
+        div()
+            .id("navigator-tree")
+            .size_full()
+            .on_drag_move(move |event: &DragMoveEvent<Dragged>, _, cx| {
+                let dragged = event.drag(cx).item;
+                let position = event.event.position;
+                tree_target
+                    .update(cx, |this, cx| {
+                        this.drag_over_tree(event.bounds, position, dragged, cx)
+                    })
+                    .ok();
+            })
+            .on_drop(move |dragged: &Dragged, window, cx| {
+                drop_target
+                    .update(cx, |this, cx| this.drop_dragged(dragged.item, window, cx))
+                    .ok();
+            })
+            .child(tree)
+            // Rows have their own menus; this one is for the space below.
+            .context_menu(self.blank_menu(cx))
+            .into_any_element()
     }
 }
 
 impl Render for Navigator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.connections.read(cx).items().is_empty() {
+        let connections = self.connections.read(cx);
+        let body = if connections.items().is_empty() && connections.layout().entries.is_empty() {
             self.render_empty(cx)
         } else {
             self.render_tree(cx)
@@ -1152,18 +1675,31 @@ mod tests {
     // Not `super::*`: that would import GPUI's `test` macro over Rust's.
     use std::collections::HashMap;
 
-    use dataforge_core::{ConnectionConfig, DbKind, QueryId, SavedQuery};
+    use dataforge_core::layout::{Item, Target};
+    use dataforge_core::{ConnectionConfig, DbKind, Layout, QueryId, SavedQuery};
     use dataforge_driver::{TableInfo, TableKind};
     use gpui_kit::SharedString;
 
-    use super::{Builder, Built, Row, Status, child_id, connection_item_id};
+    use gpui_kit::px;
+
+    use super::{
+        Builder, Built, EDGE_SCROLL_STEP, EDGE_SCROLL_ZONE, Row, Status, child_id,
+        connection_item_id, edge_scroll_step,
+    };
     use crate::catalog::{Children, Load, NodeKey};
 
-    fn named(name: &str, group: Option<&str>) -> ConnectionConfig {
+    fn named(name: &str) -> ConnectionConfig {
         let mut config = ConnectionConfig::new(DbKind::Postgres);
         config.name = name.into();
-        config.group = group.map(Into::into);
         config
+    }
+
+    /// Every connection at the top level, in order.
+    fn flat(connections: &[ConnectionConfig]) -> Layout {
+        let mut layout = Layout::default();
+        let ids: Vec<_> = connections.iter().map(|config| config.id).collect();
+        layout.sync(&ids);
+        layout
     }
 
     fn build(
@@ -1180,6 +1716,16 @@ mod tests {
         loads: &HashMap<NodeKey, Load>,
         expanded: &HashMap<SharedString, bool>,
     ) -> Built {
+        build_in(&flat(connections), connections, queries, loads, expanded)
+    }
+
+    fn build_in(
+        layout: &Layout,
+        connections: &[ConnectionConfig],
+        queries: &[SavedQuery],
+        loads: &HashMap<NodeKey, Load>,
+        expanded: &HashMap<SharedString, bool>,
+    ) -> Built {
         let connected = |id| loads.contains_key(&NodeKey::Connection(id));
         Builder {
             loads,
@@ -1189,7 +1735,7 @@ mod tests {
             filter: "",
             out: Built::default(),
         }
-        .build(connections)
+        .build(layout, connections)
     }
 
     fn labels(items: &[gpui_kit::component::tree::TreeItem]) -> Vec<String> {
@@ -1197,24 +1743,51 @@ mod tests {
     }
 
     #[test]
-    fn ungrouped_connections_come_first_then_groups_by_name() {
-        let built = build(
-            &[
-                named("b", Some("prod")),
-                named("a", None),
-                named("c", Some("dev")),
-                named("d", Some("prod")),
-            ],
-            &HashMap::new(),
-            &HashMap::new(),
+    fn dragging_near_an_edge_scrolls_faster_the_nearer_it_is() {
+        let (top, bottom) = (px(100.), px(500.));
+        let step = |y: f32| edge_scroll_step(top, bottom, px(y));
+        assert_eq!(step(300.), 0.);
+        assert_eq!(step(100. + EDGE_SCROLL_ZONE), 0.);
+        assert!(
+            step(120.) < 0. && step(101.) < step(120.),
+            "up, faster at the edge"
         );
-        assert_eq!(labels(&built.items), ["a", "dev", "prod"]);
-        assert_eq!(labels(&built.items[2].children), ["b", "d"]);
+        assert!(
+            step(480.) > 0. && step(499.) > step(480.),
+            "down, faster at the edge"
+        );
+        assert_eq!(step(100.), -EDGE_SCROLL_STEP);
+    }
+
+    #[test]
+    fn connections_and_folders_keep_the_layout_order() {
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(named);
+        let configs = [a.clone(), b.clone(), c.clone(), d.clone()];
+        let mut layout = flat(&[a.clone(), b.clone()]);
+        let prod = layout.add_folder("prod".into());
+        layout.place(d.id, Some(prod));
+        layout.place(c.id, Some(prod));
+        let empty = layout.add_folder("empty".into());
+        layout.move_item(Item::Folder(empty), Target::Before(Item::Connection(b.id)));
+
+        let built = build_in(&layout, &configs, &[], &HashMap::new(), &HashMap::new());
+        assert_eq!(labels(&built.items), ["a", "empty", "b", "prod"]);
+        assert_eq!(labels(&built.items[3].children), ["d", "c"]);
+        assert_eq!(labels(&built.items[1].children), ["（空）"]);
+        assert!(matches!(
+            built.nodes[&built.items[3].id].row,
+            Row::ConnectionFolder(id) if id == prod
+        ));
+        assert_eq!(
+            built.last_row(),
+            Some(connection_item_id(c.id)),
+            "the bottom row is inside the open folder"
+        );
     }
 
     #[test]
     fn an_expanded_connection_that_is_not_open_shows_collapsed() {
-        let config = named("pg", None);
+        let config = named("pg");
         let id = connection_item_id(config.id);
         let built = build(
             &[config],
@@ -1228,7 +1801,7 @@ mod tests {
 
     #[test]
     fn loaded_children_nest_and_unloaded_expanded_nodes_are_queued() {
-        let mut config = named("pg", None);
+        let mut config = named("pg");
         config.database = Some("app".into());
         let conn = connection_item_id(config.id);
         let db_key = NodeKey::Database(config.id, "app".into());
@@ -1285,7 +1858,7 @@ mod tests {
 
     #[test]
     fn a_failed_load_shows_its_error() {
-        let config = named("pg", None);
+        let config = named("pg");
         let conn = connection_item_id(config.id);
         let loads = HashMap::from([(
             NodeKey::Connection(config.id),
@@ -1302,7 +1875,7 @@ mod tests {
 
     #[test]
     fn saved_queries_sit_under_their_connection_and_orphans_at_the_root() {
-        let config = named("pg", None);
+        let config = named("pg");
         let conn = connection_item_id(config.id);
         let query = |name: &str, connection| SavedQuery {
             id: QueryId::new(),
@@ -1370,7 +1943,10 @@ mod tests {
                 filter,
                 out: Built::default(),
             }
-            .build(std::slice::from_ref(&config))
+            .build(
+                &flat(std::slice::from_ref(&config)),
+                std::slice::from_ref(&config),
+            )
         };
 
         let built = search("order");
@@ -1394,7 +1970,7 @@ mod tests {
 
     #[test]
     fn saved_queries_in_folders_come_before_the_rest() {
-        let config = named("pg", None);
+        let config = named("pg");
         let conn = connection_item_id(config.id);
         let query = |name: &str, folder: Option<&str>| SavedQuery {
             id: QueryId::new(),

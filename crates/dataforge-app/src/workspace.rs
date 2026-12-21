@@ -46,6 +46,7 @@ actions!(
         ToggleNavigator,
         ToggleInspector,
         NewConnection,
+        NewFolder,
         NewQuery,
         ShowHistory,
         ShowPalette,
@@ -252,8 +253,8 @@ impl Workspace {
                     NavigatorEvent::RenameQueryFolder { connection, name } => {
                         this.rename_query_folder(*connection, name.clone(), window, cx)
                     }
-                    NavigatorEvent::NewConnection => {
-                        this.new_connection(&NewConnection, window, cx)
+                    NavigatorEvent::NewConnection(folder) => {
+                        connection_dialog::open(this.connections.clone(), None, *folder, window, cx)
                     }
                     NavigatorEvent::Edit(id) => this.edit_connection(*id, window, cx),
                     NavigatorEvent::Duplicate(id) => this.duplicate_connection(*id, window, cx),
@@ -1056,13 +1057,23 @@ impl Workspace {
     }
 
     fn new_connection(&mut self, _: &NewConnection, window: &mut Window, cx: &mut Context<Self>) {
-        connection_dialog::open(self.connections.clone(), None, window, cx);
+        connection_dialog::open(self.connections.clone(), None, None, window, cx);
+    }
+
+    fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.navigator_visible {
+            self.navigator_visible = true;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+        self.navigator
+            .update(cx, |navigator, cx| navigator.new_folder(window, cx));
     }
 
     fn edit_connection(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
         let existing = self.connections.read(cx).get(id).cloned();
         if let Some(existing) = existing {
-            connection_dialog::open(self.connections.clone(), Some(existing), window, cx);
+            connection_dialog::open(self.connections.clone(), Some(existing), None, window, cx);
         }
     }
 
@@ -1357,6 +1368,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_navigator))
             .on_action(cx.listener(Self::toggle_inspector))
             .on_action(cx.listener(Self::new_connection))
+            .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::new_query))
             .on_action(cx.listener(Self::show_history))

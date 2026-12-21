@@ -1,8 +1,12 @@
 //! Types shared by every Dataforge crate: database kinds and connection
 //! settings. Nothing here talks to a database, touches disk, or draws UI.
 
+pub mod layout;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+pub use layout::{ConnectionFolder, Layout};
 
 /// The database engine a connection talks to.
 ///
@@ -73,6 +77,28 @@ impl Default for ConnectionId {
 }
 
 impl std::fmt::Display for ConnectionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Stable identity of a navigator folder of connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FolderId(pub Uuid);
+
+impl FolderId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for FolderId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for FolderId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -178,8 +204,6 @@ pub struct ConnectionConfig {
     /// Database to open first; `None` uses the server default.
     pub database: Option<String>,
     pub ssl_mode: SslMode,
-    /// Navigator folder; `None` lists the connection at the top level.
-    pub group: Option<String>,
     pub color: ConnectionColor,
     /// Refuse statements that change data or schema.
     pub read_only: bool,
@@ -202,7 +226,6 @@ impl ConnectionConfig {
             password_mode: PasswordMode::default(),
             database: None,
             ssl_mode: SslMode::default(),
-            group: None,
             color: ConnectionColor::default(),
             read_only: false,
         }

@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::query_view::{CancelQuery, RunAll, RunStatement, SaveQuery};
 use crate::workspace::{
-    self, CloseTab, NewConnection, NewQuery, ShowHistory, ShowPalette, ShowSettings,
+    self, CloseTab, NewConnection, NewFolder, NewQuery, ShowHistory, ShowPalette, ShowSettings,
     ToggleInspector, ToggleNavigator,
 };
 
@@ -39,6 +39,7 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("檔案").items([
             MenuItem::action("新增連線…", NewConnection),
+            MenuItem::action("新增資料夾…", NewFolder),
             MenuItem::action("新查詢", NewQuery),
             MenuItem::separator(),
             MenuItem::action("儲存查詢", SaveQuery),
