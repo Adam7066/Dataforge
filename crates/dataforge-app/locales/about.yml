@@ -1,0 +1,17 @@
+_version: 2
+about:
+  version:
+    en: Version %{version}
+    zh-TW: 版本 %{version}
+  copy:
+    en: Copy Version Info
+    zh-TW: 複製版本資訊
+  copied:
+    en: Version info copied.
+    zh-TW: 已複製版本資訊。
+  logs:
+    en: Show Logs
+    zh-TW: 顯示日誌
+  done:
+    en: Done
+    zh-TW: 完成

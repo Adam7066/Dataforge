@@ -1,5 +1,8 @@
 _version: 2
 app_menu:
+  about:
+    en: About Dataforge
+    zh-TW: 關於 Dataforge
   settings:
     en: Settings…
     zh-TW: 設定…

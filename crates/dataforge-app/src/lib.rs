@@ -18,6 +18,7 @@ macro_rules! shortcut {
 // The interface text, English and Traditional Chinese; see `language`.
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub mod about;
 pub mod app_menu;
 pub mod assets;
 mod catalog;

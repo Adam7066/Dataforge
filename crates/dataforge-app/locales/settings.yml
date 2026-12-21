@@ -1,5 +1,8 @@
 _version: 2
 settings:
+  about:
+    en: About Dataforge
+    zh-TW: 關於 Dataforge
   title:
     en: Settings
     zh-TW: 設定

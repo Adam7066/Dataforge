@@ -52,7 +52,8 @@ actions!(
         ShowHistory,
         ShowPalette,
         CloseTab,
-        ShowSettings
+        ShowSettings,
+        ShowAbout
     ]
 );
 
@@ -999,12 +1000,17 @@ impl Workspace {
                     self.toggle_inspector(&ToggleInspector, window, cx)
                 }
                 PaletteCommand::ShowSettings => self.show_settings(&ShowSettings, window, cx),
+                PaletteCommand::ShowAbout => crate::about::open(window, cx),
             },
         }
     }
 
     fn show_settings(&mut self, _: &ShowSettings, window: &mut Window, cx: &mut Context<Self>) {
         settings::open(self.store.clone(), window, cx);
+    }
+
+    fn show_about(&mut self, _: &ShowAbout, window: &mut Window, cx: &mut Context<Self>) {
+        crate::about::open(window, cx);
     }
 
     /// The first table tab with edits not saved yet.
@@ -1445,6 +1451,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_history))
             .on_action(cx.listener(Self::show_palette))
             .on_action(cx.listener(Self::show_settings))
+            .on_action(cx.listener(Self::show_about))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

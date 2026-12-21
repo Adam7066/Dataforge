@@ -752,12 +752,20 @@ pub fn open(store: Arc<Mutex<Store>>, window: &mut Window, cx: &mut App) {
             .w(width)
             .child(view.clone())
             .footer(
-                DialogFooter::new().child(div().flex_1()).child(
-                    Button::new("settings-done")
-                        .primary()
-                        .label(t!("settings.done"))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
+                DialogFooter::new()
+                    .child(
+                        Button::new("settings-about")
+                            .ghost()
+                            .label(t!("settings.about"))
+                            .on_click(|_, window, cx| crate::about::open(window, cx)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("settings-done")
+                            .primary()
+                            .label(t!("settings.done"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
             )
     });
 }

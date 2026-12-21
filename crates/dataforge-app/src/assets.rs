@@ -30,7 +30,8 @@ gpui_kit::assets::icon_assets!(
         Funnel,
         Columns3,
         ListTree,
-        Lock
+        Lock,
+        Info
     ]
 );
 

@@ -29,6 +29,7 @@ pub enum PaletteCommand {
     ToggleNavigator,
     ToggleInspector,
     ShowSettings,
+    ShowAbout,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +181,11 @@ impl Palette {
                 IconName::Settings,
                 t!("palette.command.settings"),
                 PaletteCommand::ShowSettings,
+            ),
+            (
+                IconName::Info,
+                t!("palette.command.about"),
+                PaletteCommand::ShowAbout,
             ),
         ]
         .into_iter()

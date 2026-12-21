@@ -9,8 +9,8 @@ use rust_i18n::t;
 use crate::query_view::{CancelQuery, RunAll, RunStatement, SaveQuery};
 use crate::settings::{ResetZoom, ZoomIn, ZoomOut};
 use crate::workspace::{
-    self, CloseTab, NewConnection, NewFolder, NewQuery, ShowHistory, ShowPalette, ShowSettings,
-    ToggleInspector, ToggleNavigator,
+    self, CloseTab, NewConnection, NewFolder, NewQuery, ShowAbout, ShowHistory, ShowPalette,
+    ShowSettings, ToggleInspector, ToggleNavigator,
 };
 
 actions!(dataforge, [Quit, Hide, HideOthers, ShowAll]);
@@ -29,6 +29,8 @@ pub fn init(cx: &mut App) {
 
     cx.set_menus([
         Menu::new("Dataforge").items([
+            MenuItem::action(t!("app_menu.about"), ShowAbout),
+            MenuItem::separator(),
             MenuItem::action(t!("app_menu.settings"), ShowSettings),
             MenuItem::separator(),
             MenuItem::os_submenu(t!("app_menu.services"), SystemMenuType::Services),

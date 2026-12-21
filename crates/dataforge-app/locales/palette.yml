@@ -35,3 +35,6 @@ palette:
     settings:
       en: Settings
       zh-TW: 設定
+    about:
+      en: About Dataforge
+      zh-TW: 關於 Dataforge
