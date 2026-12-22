@@ -2,6 +2,9 @@
 //! results: values cut to one line, NULL set apart, a menu on every cell to
 //! copy it or its row, and a dialog with the whole value.
 //!
+//! Shift-click, Shift with the arrow keys, or ⌘A pick a block of cells, and
+//! ⌘C copies it as tab-separated values.
+//!
 //! A table tab can make its grid editable: a cell is then typed into in
 //! place (or in a dialog, for values on several lines), rows are added and
 //! marked for deletion, and every change is held in [`Edits`] until the tab
@@ -13,6 +16,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use dataforge_driver::{Cell, Change, ResultColumn, SortOrder};
+use gpui_kit::base::actions::{
+    SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown, SelectPageUp,
+    SelectPrevColumn, SelectUp,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -21,7 +28,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement as _,
-    table::{Column, ColumnSort, TableDelegate, TableEvent, TableState},
+    table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableSelection, TableState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,7 +36,25 @@ use rust_i18n::t;
 
 use crate::table_edit::{Edits, RowState, Shown};
 
-actions!(result_grid, [CancelCellEdit]);
+actions!(
+    result_grid,
+    [
+        CancelCellEdit,
+        CopySelection,
+        SelectAllCells,
+        ExtendUp,
+        ExtendDown,
+        ExtendLeft,
+        ExtendRight,
+        ExtendFirst,
+        ExtendLast,
+        ExtendPageUp,
+        ExtendPageDown,
+    ]
+);
+
+/// The table's own key context.
+const TABLE_CONTEXT: &str = "DataTable";
 
 /// Wraps the input a cell is typed into.
 const EDITOR_CONTEXT: &str = "CellEditor";
@@ -41,6 +66,20 @@ pub fn init(cx: &mut App) {
         CancelCellEdit,
         Some("CellEditor > Input"),
     )]);
+    // With Shift the table moves its selection as usual (see `render`), and
+    // the move stretches the block from where it started.
+    cx.bind_keys([
+        KeyBinding::new("shift-up", ExtendUp, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-down", ExtendDown, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-left", ExtendLeft, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-right", ExtendRight, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-home", ExtendFirst, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-end", ExtendLast, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-pageup", ExtendPageUp, Some(TABLE_CONTEXT)),
+        KeyBinding::new("shift-pagedown", ExtendPageDown, Some(TABLE_CONTEXT)),
+        KeyBinding::new(shortcut!("c"), CopySelection, Some(TABLE_CONTEXT)),
+        KeyBinding::new(shortcut!("a"), SelectAllCells, Some(TABLE_CONTEXT)),
+    ]);
 }
 
 /// Characters of a value drawn in a cell; the rest waits for a detail view.
@@ -222,6 +261,74 @@ enum EditMode {
     View,
 }
 
+/// Where a block of cells starts: the cell, row or column picked without
+/// Shift.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Anchor {
+    Cell(usize, usize),
+    Row(usize),
+    Column(usize),
+}
+
+/// A block of cells, as inclusive ranges of rows and shown columns; `None`
+/// is all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    rows: Option<(usize, usize)>,
+    cols: Option<(usize, usize)>,
+}
+
+fn ordered(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+
+impl Span {
+    fn new(rows: Option<(usize, usize)>, cols: Option<(usize, usize)>) -> Self {
+        Self {
+            rows: rows.map(|(a, b)| ordered(a, b)),
+            cols: cols.map(|(a, b)| ordered(a, b)),
+        }
+    }
+
+    fn cell(row: usize, col: usize) -> Self {
+        Self::new(Some((row, row)), Some((col, col)))
+    }
+
+    fn contains(&self, row: usize, col: usize) -> bool {
+        let within = |range: Option<(usize, usize)>, ix: usize| {
+            range.is_none_or(|(first, last)| (first..=last).contains(&ix))
+        };
+        within(self.rows, row) && within(self.cols, col)
+    }
+
+    /// The rows of `count` it covers.
+    fn row_range(&self, count: usize) -> Range<usize> {
+        clamp(self.rows, count)
+    }
+
+    fn col_range(&self, count: usize) -> Range<usize> {
+        clamp(self.cols, count)
+    }
+
+    /// Whether it covers whole rows, picked from the row headers (or every
+    /// cell).
+    pub fn whole_rows(&self) -> bool {
+        self.cols.is_none()
+    }
+
+    /// Whether it is columns picked from their headers.
+    fn whole_columns(&self) -> bool {
+        self.rows.is_none() && self.cols.is_some()
+    }
+}
+
+fn clamp(range: Option<(usize, usize)>, count: usize) -> Range<usize> {
+    match range {
+        None => 0..count,
+        Some((first, last)) => first.min(count)..(last + 1).min(count),
+    }
+}
+
 /// Who orders the rows when a header's sort button is pressed.
 pub enum Sorting {
     /// The owner fetches the rows again in the new order. Called once the
@@ -250,6 +357,15 @@ pub struct ResultRows {
     on_edit: Option<EditHandler>,
     edits: Edits,
     editor: Option<CellEditor>,
+    anchor: Option<Anchor>,
+    /// The block picked with Shift or ⌘A, drawn and copied.
+    span: Option<Span>,
+    /// ⌘A selected a cell for the table to have a selection; the event that
+    /// follows must not reset the block.
+    selecting_all: bool,
+    /// The next selection stretches the block: Shift was held for the
+    /// click or key that makes it.
+    shift: bool,
 }
 
 impl ResultRows {
@@ -268,6 +384,10 @@ impl ResultRows {
             on_edit: None,
             edits: Edits::default(),
             editor: None,
+            anchor: None,
+            span: None,
+            selecting_all: false,
+            shift: false,
         }
     }
 
@@ -370,6 +490,95 @@ impl ResultRows {
     pub fn set_hidden(&mut self, hidden: HashSet<String>) {
         self.hidden = hidden;
         self.update_shown();
+        self.clear_span();
+    }
+
+    fn clear_span(&mut self) {
+        self.anchor = None;
+        self.span = None;
+    }
+
+    /// The block of cells picked, if more than the selection itself.
+    pub fn span(&self) -> Option<Span> {
+        self.span
+    }
+
+    /// Follow the table's selection: a pick with Shift held stretches the
+    /// block from the last pick without it. Returns whether it changed.
+    fn selected(&mut self, event: &TableEvent, shift: bool) -> bool {
+        let before = self.span;
+        let anchor = self.anchor.filter(|_| shift);
+        match *event {
+            TableEvent::SelectCell(row, col) => {
+                if std::mem::take(&mut self.selecting_all) {
+                    return false;
+                }
+                self.span = match anchor {
+                    Some(Anchor::Cell(r, c)) => Some(Span::new(Some((r, row)), Some((c, col)))),
+                    Some(Anchor::Row(r)) => Some(Span::new(Some((r, row)), None)),
+                    Some(Anchor::Column(c)) => Some(Span::new(None, Some((c, col)))),
+                    None => {
+                        self.anchor = Some(Anchor::Cell(row, col));
+                        None
+                    }
+                };
+            }
+            TableEvent::SelectRow(row) => {
+                self.span = match anchor {
+                    Some(Anchor::Cell(r, _) | Anchor::Row(r)) => {
+                        Some(Span::new(Some((r, row)), None))
+                    }
+                    _ => {
+                        self.anchor = Some(Anchor::Row(row));
+                        None
+                    }
+                };
+            }
+            TableEvent::SelectColumn(col) => {
+                self.span = match anchor {
+                    Some(Anchor::Cell(_, c) | Anchor::Column(c)) => {
+                        Some(Span::new(None, Some((c, col))))
+                    }
+                    _ => {
+                        self.anchor = Some(Anchor::Column(col));
+                        None
+                    }
+                };
+            }
+            TableEvent::ClearSelection => self.clear_span(),
+            _ => {}
+        }
+        self.span != before
+    }
+
+    /// The cells of `span` as tab-separated lines, as edited, with the
+    /// column names first when `names` is set. A single value goes as it
+    /// is, unquoted.
+    fn span_text(&self, span: Span, names: bool) -> String {
+        let rows = span.row_range(self.len());
+        let cols = span.col_range(self.shown.len());
+        let value = |row: usize, col: usize| {
+            self.shown(row, self.shown[col])
+                .and_then(Shown::cell)
+                .cloned()
+                .unwrap_or(Cell::Null)
+        };
+        if !names && rows.len() == 1 && cols.len() == 1 {
+            return full_text(&value(rows.start, cols.start));
+        }
+        let mut lines = Vec::with_capacity(rows.len() + 1);
+        if names {
+            let names: Vec<Cell> = cols
+                .clone()
+                .map(|col| Cell::Text(self.columns[self.shown[col]].name.as_str().into()))
+                .collect();
+            lines.push(tsv_line(&names));
+        }
+        for row in rows {
+            let cells: Vec<Cell> = cols.clone().map(|col| value(row, col)).collect();
+            lines.push(tsv_line(&cells));
+        }
+        lines.join("\n")
     }
 
     fn update_shown(&mut self) {
@@ -400,6 +609,7 @@ impl ResultRows {
         self.arrival = None;
         self.sort = sort;
         self.clear_edits();
+        self.clear_span();
     }
 
     /// Add rows that arrived after the first ones.
@@ -515,6 +725,7 @@ impl TableDelegate for ResultRows {
             Sorting::Local => {
                 self.sort = sort;
                 self.sort_locally();
+                self.clear_span();
                 cx.notify();
             }
         }
@@ -584,11 +795,18 @@ impl TableDelegate for ResultRows {
                 | Some(Shown::Changed(Cell::Text(_) | Cell::Bytes(_)))
         );
         let grid = cx.entity().downgrade();
+        let padding = gpui_kit::component::Size::default().table_cell_padding();
+        let picked = self.span.is_some_and(|span| span.contains(row, col));
         // The table swallows right-clicks on selectable cells, so each cell
-        // carries its own menu, which also knows the column.
+        // carries its own menu, which also knows the column. The cell's
+        // padding moves inside, so a picked cell is tinted edge to edge.
         div()
             .id(id)
-            .w_full()
+            .mx(-padding.left)
+            .my(-padding.top)
+            .px(padding.left)
+            .py(padding.top)
+            .when(picked, |this| this.bg(cx.theme().tokens.table_active))
             .flex()
             .when(numeric, |this| this.justify_end())
             .child(
@@ -645,9 +863,10 @@ pub fn new_grid(rows: ResultRows, window: &mut Window, cx: &mut App) -> Grid {
     })
 }
 
-/// Edit a cell of `grid` when it is double-clicked, or open the detail
-/// dialog for one that cannot be edited.
-pub fn show_details_on_double_click<T: 'static>(
+/// Follow what happens in `grid`: a double-clicked cell is edited, or
+/// shown in a dialog when it cannot be; a pick with Shift held stretches a
+/// block of cells.
+pub fn subscribe<T: 'static>(
     grid: &Grid,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -655,8 +874,96 @@ pub fn show_details_on_double_click<T: 'static>(
     cx.subscribe_in(grid, window, |_, grid, event, window, cx| {
         if let TableEvent::DoubleClickedCell(row, col) = event {
             edit_cell(grid, *row, *col, window, cx);
+            return;
         }
+        grid.update(cx, |table, cx| {
+            let rows = table.delegate_mut();
+            let shift = std::mem::take(&mut rows.shift);
+            if rows.selected(event, shift) {
+                cx.notify();
+            }
+        });
     })
+}
+
+/// The table for `grid`, with ⌘C and ⌘A.
+pub fn render(grid: &Grid) -> impl IntoElement {
+    let copy = grid.clone();
+    let all = grid.clone();
+    let clicked = grid.clone();
+    div()
+        .size_full()
+        // Seen before the table acts on the click.
+        .capture_any_mouse_down(move |event, _, cx| {
+            let shift = event.modifiers.shift;
+            clicked.update(cx, |table, _| table.delegate_mut().shift = shift)
+        })
+        .on_action(extend::<ExtendUp>(grid, || Box::new(SelectUp)))
+        .on_action(extend::<ExtendDown>(grid, || Box::new(SelectDown)))
+        .on_action(extend::<ExtendLeft>(grid, || Box::new(SelectPrevColumn)))
+        .on_action(extend::<ExtendRight>(grid, || Box::new(SelectNextColumn)))
+        .on_action(extend::<ExtendFirst>(grid, || Box::new(SelectFirst)))
+        .on_action(extend::<ExtendLast>(grid, || Box::new(SelectLast)))
+        .on_action(extend::<ExtendPageUp>(grid, || Box::new(SelectPageUp)))
+        .on_action(extend::<ExtendPageDown>(grid, || Box::new(SelectPageDown)))
+        .on_action(move |_: &CopySelection, _, cx| copy_selection(&copy, false, cx))
+        .on_action(move |_: &SelectAllCells, _, cx| select_all(&all, cx))
+        .child(DataTable::new(grid).stripe(true).bordered(false))
+}
+
+/// A key with Shift: ask the table for the move it stands for, marked to
+/// stretch the block.
+fn extend<A: Action>(
+    grid: &Grid,
+    action: fn() -> Box<dyn Action>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    let grid = grid.clone();
+    move |_, window, cx| {
+        grid.update(cx, |table, _| table.delegate_mut().shift = true);
+        window.dispatch_action(action(), cx);
+    }
+}
+
+/// What is selected as a block: the picked one, or the selected cell, row
+/// or column.
+fn selection_span(table: &TableState<ResultRows>) -> Option<Span> {
+    if let Some(span) = table.delegate().span() {
+        return Some(span);
+    }
+    match table.selection() {
+        TableSelection::None => None,
+        TableSelection::Cell(row, col) => Some(Span::cell(row, col)),
+        TableSelection::Row(row) => Some(Span::new(Some((row, row)), None)),
+        TableSelection::Column(col) => Some(Span::new(None, Some((col, col)))),
+    }
+}
+
+/// Put the selection on the clipboard, with the column names first when
+/// `names` is set.
+pub fn copy_selection(grid: &Grid, names: bool, cx: &mut App) {
+    let table = grid.read(cx);
+    let Some(span) = selection_span(table) else {
+        return;
+    };
+    let text = table.delegate().span_text(span, names);
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
+/// Pick every cell.
+fn select_all(grid: &Grid, cx: &mut App) {
+    grid.update(cx, |table, cx| {
+        if table.delegate().len() == 0 || table.delegate().shown.is_empty() {
+            return;
+        }
+        if table.selection() == TableSelection::None {
+            table.delegate_mut().selecting_all = true;
+            table.set_selected_cell(0, 0, cx);
+        }
+        let rows = table.delegate_mut();
+        rows.anchor.get_or_insert(Anchor::Cell(0, 0));
+        rows.span = Some(Span::new(None, None));
+        cx.notify();
+    });
 }
 
 /// Start editing the cell at `row`, `col` (counting shown columns): in
@@ -795,12 +1102,61 @@ pub fn add_row(grid: &Grid, window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
-/// The rows the selection is on: a selected row, or a selected cell's.
-pub fn selected_row(grid: &Grid, cx: &App) -> Option<usize> {
+/// The rows the selection is on: the picked block's, a selected row, or a
+/// selected cell's.
+pub fn selected_rows(grid: &Grid, cx: &App) -> Range<usize> {
     let table = grid.read(cx);
-    table
+    if let Some(span) = table.delegate().span() {
+        // Columns picked from their headers are on no row in particular.
+        if span.whole_columns() {
+            return 0..0;
+        }
+        return span.row_range(table.delegate().len());
+    }
+    match table
         .selected_row()
         .or_else(|| table.selected_cell().map(|(row, _)| row))
+    {
+        Some(row) => row..row + 1,
+        None => 0..0,
+    }
+}
+
+/// Whether every one of `rows` is marked for deletion; false for none.
+pub fn all_deleted(grid: &Grid, rows: Range<usize>, cx: &App) -> bool {
+    let grid_rows = grid.read(cx).delegate();
+    let rows = rows.start..rows.end.min(grid_rows.len());
+    !rows.is_empty()
+        && rows
+            .clone()
+            .all(|row| grid_rows.row_state(row) == RowState::Deleted)
+}
+
+/// Mark `rows` for deletion (added ones go at once), or bring them back
+/// when every one is marked already.
+pub fn toggle_delete_rows(grid: &Grid, rows: Range<usize>, window: &mut Window, cx: &mut App) {
+    update_edits(grid, window, cx, |grid_rows| {
+        let rows = rows.start..rows.end.min(grid_rows.len());
+        if rows
+            .clone()
+            .all(|row| grid_rows.row_state(row) == RowState::Deleted)
+        {
+            for row in rows {
+                grid_rows.edits.restore_row(row);
+            }
+        } else {
+            let loaded = grid_rows.rows.len();
+            let marked: Vec<usize> = rows
+                .filter(|&row| grid_rows.row_state(row) != RowState::Deleted)
+                .collect();
+            let added = grid_rows.edits.added_rows();
+            grid_rows.edits.delete_rows(loaded, marked);
+            // Added rows that went away move the ones below up.
+            if grid_rows.edits.added_rows() != added {
+                grid_rows.clear_span();
+            }
+        }
+    });
 }
 
 /// Mark `row` for deletion (an added row goes at once), or bring a marked
@@ -932,7 +1288,20 @@ fn cell_menu(
                 ))
             });
     }
+    let span = rows
+        .span()
+        .filter(|span| span.contains(row, col) && *span != Span::cell(row, col));
     menu.separator()
+        .when(span.is_some(), |menu| {
+            menu.item(item(
+                t!("result_grid.copy_selection").into(),
+                |grid, _, _, _, cx| copy_selection(grid, false, cx),
+            ))
+            .item(item(
+                t!("result_grid.copy_selection_with_names").into(),
+                |grid, _, _, _, cx| copy_selection(grid, true, cx),
+            ))
+        })
         .item(item(
             t!("result_grid.copy_cell").into(),
             |grid, row, col, _, cx| {
@@ -1031,7 +1400,9 @@ mod tests {
 
     use dataforge_driver::{Cell, ResultColumn};
 
-    use super::{ResultRows, Sorting, compare, group_digits, preview, tsv_line};
+    use gpui_kit::component::table::TableEvent;
+
+    use super::{ResultRows, Sorting, Span, compare, group_digits, preview, tsv_line};
 
     #[test]
     fn previews_fit_one_line() {
@@ -1115,5 +1486,87 @@ mod tests {
 
         rows.set_hidden(Default::default());
         assert_eq!(rows.shown, [0, 1, 2]);
+    }
+
+    fn sample() -> ResultRows {
+        let column = |name: &str| ResultColumn {
+            name: name.into(),
+            type_name: "text".into(),
+            numeric: false,
+        };
+        let mut rows = ResultRows::new(Sorting::Local, "");
+        rows.replace(
+            vec![column("a"), column("b"), column("c")],
+            (0..4)
+                .map(|r| {
+                    (0..3)
+                        .map(|c| {
+                            if r == 1 && c == 1 {
+                                Cell::Null
+                            } else {
+                                Cell::Text(format!("{r}{c}").into())
+                            }
+                        })
+                        .collect()
+                })
+                .collect(),
+            None,
+        );
+        rows
+    }
+
+    #[test]
+    fn shift_stretches_a_block_from_the_last_plain_pick() {
+        let mut rows = sample();
+        assert!(!rows.selected(&TableEvent::SelectCell(2, 2), false));
+        assert_eq!(rows.span(), None);
+        assert!(rows.selected(&TableEvent::SelectCell(1, 0), true));
+        assert_eq!(rows.span(), Some(Span::new(Some((1, 2)), Some((0, 2)))));
+        // Stretching again starts from the same corner.
+        rows.selected(&TableEvent::SelectCell(3, 2), true);
+        assert_eq!(rows.span(), Some(Span::new(Some((2, 3)), Some((2, 2)))));
+        // A pick without Shift starts over.
+        assert!(rows.selected(&TableEvent::SelectCell(0, 0), false));
+        assert_eq!(rows.span(), None);
+
+        rows.selected(&TableEvent::SelectRow(3), false);
+        rows.selected(&TableEvent::SelectRow(1), true);
+        let span = rows.span().unwrap();
+        assert!(span.whole_rows());
+        assert!(span.contains(2, 2) && !span.contains(0, 0));
+
+        rows.selected(&TableEvent::SelectColumn(2), false);
+        rows.selected(&TableEvent::SelectColumn(1), true);
+        assert_eq!(rows.span(), Some(Span::new(None, Some((1, 2)))));
+        assert!(rows.span().unwrap().whole_columns());
+        assert!(!Span::new(None, None).whole_columns());
+
+        rows.selected(&TableEvent::ClearSelection, false);
+        assert_eq!(rows.span(), None);
+        // Shift with nothing to start from is a plain pick.
+        rows.selected(&TableEvent::SelectCell(1, 1), true);
+        assert_eq!(rows.span(), None);
+    }
+
+    #[test]
+    fn blocks_copy_as_tab_separated_lines() {
+        let mut rows = sample();
+        let block = Span::new(Some((0, 1)), Some((1, 2)));
+        assert_eq!(rows.span_text(block, false), "01\t02\n\t12");
+        assert_eq!(rows.span_text(block, true), "b\tc\n01\t02\n\t12");
+        // One value goes as it is.
+        assert_eq!(rows.span_text(Span::cell(3, 0), false), "30");
+        assert_eq!(rows.span_text(Span::cell(3, 0), true), "a\n30");
+        // Rows past the end are left out.
+        assert_eq!(
+            rows.span_text(Span::new(Some((3, 9)), None), false),
+            "30\t31\t32"
+        );
+        // Hidden columns are skipped.
+        rows.set_hidden(["b".to_owned()].into());
+        assert_eq!(
+            rows.span_text(Span::new(Some((0, 0)), None), false),
+            "00\t02"
+        );
     }
 }

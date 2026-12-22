@@ -40,12 +40,18 @@ fn main() {
             })
             .detach();
 
+            let scale = f32::from(settings::get(cx).interface_scale) / 100.;
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
                     size(px(1280.), px(800.)),
                     cx,
                 ))),
+                // Narrow enough to sit beside another window, wide enough for
+                // the table toolbar with unsaved changes, in English, once
+                // both side panels are folded away; at the interface scale
+                // saved when the app starts.
+                window_min_size: Some(size(px(960. * scale), px(600. * scale))),
                 // Wayland matches the window to dataforge.desktop by this.
                 app_id: Some("dataforge".into()),
                 titlebar: Some(TitlebarOptions {

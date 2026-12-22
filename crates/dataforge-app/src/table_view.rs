@@ -34,7 +34,6 @@ use gpui_kit::component::{
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     scroll::ScrollableElement as _,
     spinner::Spinner,
-    table::DataTable,
     tooltip::Tooltip,
     v_flex,
 };
@@ -173,7 +172,7 @@ impl TableView {
         let mut rows = ResultRows::new(Sorting::Server(on_sort), t!("table_view.no_matching_rows"));
         rows.set_loading(true);
         let grid = result_grid::new_grid(rows, window, cx);
-        let cells = result_grid::show_details_on_double_click(&grid, window, cx);
+        let cells = result_grid::subscribe(&grid, window, cx);
         let editor = |placeholder: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 EditorState::new(window, cx)
@@ -418,8 +417,9 @@ impl TableView {
 
     /// Mark the selected row for deletion, or bring it back.
     fn toggle_delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = result_grid::selected_row(&self.grid, cx) {
-            result_grid::toggle_delete(&self.grid, row, window, cx);
+        let rows = result_grid::selected_rows(&self.grid, cx);
+        if !rows.is_empty() {
+            result_grid::toggle_delete_rows(&self.grid, rows, window, cx);
         }
     }
 
@@ -442,13 +442,16 @@ impl TableView {
             cx.propagate();
             return;
         }
-        // A whole row selected, not a cell: Backspace on a cell does not
-        // take its row with it.
-        let row = self.grid.read(cx).selected_row();
-        if let Some(row) = row
-            && self.grid.read(cx).delegate().is_editable()
-        {
-            result_grid::toggle_delete(&self.grid, row, window, cx);
+        // Whole rows selected, not cells: Backspace on a cell does not take
+        // its row with it.
+        let table = self.grid.read(cx);
+        let rows = match table.delegate().span() {
+            Some(span) if span.whole_rows() => result_grid::selected_rows(&self.grid, cx),
+            Some(_) => 0..0,
+            None => table.selected_row().map_or(0..0, |row| row..row + 1),
+        };
+        if !rows.is_empty() && self.grid.read(cx).delegate().is_editable() {
+            result_grid::toggle_delete_rows(&self.grid, rows, window, cx);
         }
     }
 
@@ -1105,6 +1108,8 @@ impl TableView {
         match self.edit_key(cx) {
             Ok(_) => {
                 let disabled = self.saving || !matches!(self.state, PageState::Loaded { .. });
+                let selected = result_grid::selected_rows(&self.grid, cx);
+                let deleted = result_grid::all_deleted(&self.grid, selected.clone(), cx);
                 h_flex()
                     .gap_1()
                     .child(
@@ -1121,10 +1126,13 @@ impl TableView {
                             .ghost()
                             .small()
                             .icon(IconName::Minus)
+                            .label(if deleted {
+                                t!("table_view.edit.restore_rows")
+                            } else {
+                                t!("table_view.edit.delete_rows")
+                            })
                             .tooltip(t!("table_view.edit.delete_row_tooltip"))
-                            .disabled(
-                                disabled || result_grid::selected_row(&self.grid, cx).is_none(),
-                            )
+                            .disabled(disabled || selected.is_empty())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_delete_selected(window, cx)
                             })),
@@ -1600,10 +1608,7 @@ impl Render for TableView {
                 .text_color(cx.theme().muted_foreground)
                 .child(t!("table_view.no_columns_checked"))
                 .into_any_element(),
-            _ => DataTable::new(&self.grid)
-                .stripe(true)
-                .bordered(false)
-                .into_any_element(),
+            _ => result_grid::render(&self.grid).into_any_element(),
         };
         let actions = self.render_condition_actions(cx);
         let filter = self.render_condition(

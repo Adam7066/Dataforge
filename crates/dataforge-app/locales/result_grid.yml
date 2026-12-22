@@ -3,6 +3,12 @@ result_grid:
   view_cell:
     en: View Full Value
     zh-TW: 檢視完整內容
+  copy_selection:
+    en: Copy Selection
+    zh-TW: 複製選取範圍
+  copy_selection_with_names:
+    en: Copy Selection with Column Names
+    zh-TW: 連同欄位名稱複製選取範圍
   copy_cell:
     en: Copy Cell
     zh-TW: 複製儲存格

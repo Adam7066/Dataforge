@@ -144,7 +144,13 @@ table_view:
       zh-TW: 唯讀
     add_row:
       en: Add Row
-      zh-TW: 新增一列
+      zh-TW: 新增列
+    delete_rows:
+      en: Delete Rows
+      zh-TW: 刪除列
+    restore_rows:
+      en: Restore Rows
+      zh-TW: 還原列
     delete_row_tooltip:
       en: Delete or Restore Selected Row (⌫)
       zh-TW: 刪除或取消刪除選取的列（⌫）

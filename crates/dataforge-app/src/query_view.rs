@@ -28,7 +28,6 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     spinner::Spinner,
     tab::{Tab, TabBar},
-    table::DataTable,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -986,7 +985,7 @@ impl QueryView {
                 rows.replace(columns.clone(), Vec::new(), None);
                 rows.set_loading(true);
                 let grid = result_grid::new_grid(rows, window, cx);
-                let details = result_grid::show_details_on_double_click(&grid, window, cx);
+                let details = result_grid::subscribe(&grid, window, cx);
                 let result = &mut self.results[ix];
                 result.columns = Some(columns);
                 result.grid = Some(grid);
@@ -1303,10 +1302,7 @@ impl QueryView {
             {
                 centered(t!("query_view.cancelled").into(), muted)
             }
-            (_, Some(grid)) => DataTable::new(grid)
-                .stripe(true)
-                .bordered(false)
-                .into_any_element(),
+            (_, Some(grid)) => result_grid::render(grid).into_any_element(),
             (StatementState::Done(outcome), None) => {
                 let affected = outcome.affected.unwrap_or(0);
                 let text = if affected == 1 {
