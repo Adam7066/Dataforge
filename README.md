@@ -42,10 +42,11 @@ xattr -dr com.apple.quarantine /Applications/Dataforge.app
 ### Arch Linux
 
 ```sh
-sudo pacman -U https://github.com/Adam7066/Dataforge/releases/download/v0.1.0/dataforge-0.1.0-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/Adam7066/Dataforge/releases/download/v0.1.0/dataforge-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./dataforge-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
-如果 pacman 請你選 Vulkan 驅動：Intel 選 `vulkan-intel`、AMD 選 `vulkan-radeon`、NVIDIA 選 `nvidia-utils`。更新時對新版本的檔案執行同一行指令；移除用 `sudo pacman -R dataforge`。
+如果 pacman 請你選 Vulkan 驅動：Intel 選 `vulkan-intel`、AMD 選 `vulkan-radeon`、NVIDIA 選 `nvidia-utils`。更新時下載新版本的檔案，再用同樣的方式安裝；移除用 `sudo pacman -R dataforge`。
 
 ### 其他 Linux 發行版
 
