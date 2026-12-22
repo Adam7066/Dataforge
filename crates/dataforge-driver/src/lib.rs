@@ -25,7 +25,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub use edit::{Change, EditStatement, Field};
 pub use model::{
     Cell, ColumnInfo, FetchOptions, ForeignKeyInfo, IndexInfo, ResultColumn, ResultSet, SortOrder,
-    TableRef, TableStructure, order_by, quote, select_sql,
+    TableRef, TableStructure, order_by, quote, select_all_sql, select_sql,
 };
 pub use plan::{ExplainMode, Plan, PlanNode, PlanWarning};
 pub use query::{Outcome, QueryEvent};

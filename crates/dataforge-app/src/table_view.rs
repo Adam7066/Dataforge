@@ -11,7 +11,9 @@
 //! Anything that fetches the page again asks before dropping them.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dataforge_core::ConnectionId;
@@ -42,6 +44,8 @@ use rust_i18n::t;
 
 use crate::catalog::{Catalog, Fetch};
 use crate::completion;
+use crate::export::{self, Options, TableExport, TableQuery};
+use crate::export_dialog;
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
 use crate::runtime;
 
@@ -143,9 +147,12 @@ pub struct TableView {
     total: Total,
     /// Edits are being written; the grid takes no more until that is over.
     saving: bool,
+    /// An export running, which its control can stop.
+    exporting: Option<Arc<export::Control>>,
     _load: Task<()>,
     _count: Task<()>,
     _save: Task<()>,
+    _export: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -239,9 +246,11 @@ impl TableView {
             state: PageState::Loading,
             total: Total::Unknown,
             saving: false,
+            exporting: None,
             _load: Task::ready(()),
             _count: Task::ready(()),
             _save: Task::ready(()),
+            _export: Task::ready(()),
             _subscriptions: vec![estimates, cells, searched],
         };
         this.reload(cx);
@@ -955,6 +964,7 @@ impl TableView {
             .child(self.render_edit_tools(cx))
             .child(div().flex_1())
             .child(self.render_save_tools(cx))
+            .child(self.render_export(cx))
             .child(
                 Button::new("table-refresh")
                     .ghost()
@@ -963,6 +973,131 @@ impl TableView {
                     .tooltip(t!("table_view.refresh"))
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
+    }
+
+    /// The export menu, or the export running with a button to stop it.
+    fn render_export(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(control) = &self.exporting {
+            let control = control.clone();
+            return h_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .px_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Spinner::new().xsmall())
+                        .child(t!("export.exporting")),
+                )
+                .child(
+                    Button::new("table-export-stop")
+                        .ghost()
+                        .small()
+                        .label(t!("export.stop"))
+                        .on_click(move |_, _, _| control.cancel()),
+                )
+                .into_any_element();
+        }
+        Button::new("table-export")
+            .ghost()
+            .small()
+            .icon(IconName::Download)
+            .label(t!("export.table_button"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx)))
+            .into_any_element()
+    }
+
+    /// The export dialog, for every row the applied conditions match.
+    fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filtered = self.applied_filter.is_some();
+        let total = match self.total {
+            Total::Exact(total) => Some(total),
+            _ => None,
+        };
+        let scope = match (filtered, total) {
+            (false, Some(1)) => t!("export.scope.table_one"),
+            (false, Some(n)) => t!("export.scope.table", count = group_digits(n)),
+            (false, None) => t!("export.scope.table_unknown"),
+            (true, Some(1)) => t!("export.scope.filtered_one"),
+            (true, Some(n)) => t!("export.scope.filtered", count = group_digits(n)),
+            (true, None) => t!("export.scope.filtered_unknown"),
+        };
+        let rows = self.grid.read(cx).delegate();
+        let columns = rows
+            .columns()
+            .iter()
+            .map(|column| (column.name.clone(), !rows.is_hidden(&column.name)))
+            .collect();
+        let view = cx.entity().downgrade();
+        export_dialog::open(
+            export_dialog::Request {
+                title: t!("export.table_title", table = self.table.name.as_str()).into(),
+                scope: scope.into(),
+                columns,
+                file_name: self.table.name.clone(),
+                on_export: Rc::new(move |options, picked, path, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.export(options, picked, path, window, cx)
+                    })
+                    .ok();
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Writes the picked columns of every row the applied conditions match,
+    /// in their order, to `path`. Unsaved edits are not part of it.
+    fn export(
+        &mut self,
+        options: Options,
+        picked: Vec<usize>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.catalog.read(cx).session(self.connection).cloned() else {
+            export::notify_failed(t!("table_view.disconnected").into(), window, cx);
+            return;
+        };
+        let names = self.grid.read(cx).delegate().columns();
+        let query = TableQuery {
+            table: self.table.clone(),
+            columns: picked
+                .iter()
+                .filter_map(|&ix| names.get(ix).map(|column| column.name.clone()))
+                .collect(),
+            filter: self.applied_filter.clone(),
+            order_by: self.applied_order.clone(),
+        };
+        let control = Arc::new(export::Control::default());
+        self.exporting = Some(control.clone());
+        cx.notify();
+        let job = runtime::spawn(export::export_table(
+            session,
+            query,
+            path.clone(),
+            options,
+            control,
+        ));
+        self._export = cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            this.update_in(cx, |this, window, cx| {
+                this.exporting = None;
+                cx.notify();
+                match result {
+                    Ok(TableExport::Done(rows)) => export::notify_done(path, rows, window, cx),
+                    Ok(TableExport::Failed(err)) => export::notify_failed(err, window, cx),
+                    Ok(TableExport::Cancelled) => {
+                        window.push_notification(Notification::info(t!("export.stopped")), cx)
+                    }
+                    Err(err) => export::notify_failed(err.to_string(), window, cx),
+                }
+            })
+            .ok();
+        });
     }
 
     /// Adding and deleting rows, or why the table cannot be edited.

@@ -5,6 +5,7 @@
 //! such as `SET`, `USE`, and open transactions carries from one run to the
 //! next. Rows stream into the grid while the statement runs.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,8 @@ use tokio::sync::mpsc;
 use crate::catalog::{Catalog, Children, Load, NodeKey};
 use crate::completion;
 use crate::connections::Connections;
+use crate::export;
+use crate::export_dialog;
 use crate::history::History;
 use crate::plan_view::PlanView;
 use crate::result_grid::{self, Grid, ResultRows, Sorting, group_digits};
@@ -1375,6 +1378,11 @@ impl QueryView {
                     StatementState::Waiting | StatementState::Skipped
                 )
             });
+        let exportable = rows.is_some_and(|rows| rows > 0)
+            && matches!(
+                result.state,
+                StatementState::Done(_) | StatementState::Cancelled
+            );
         h_flex()
             .gap_3()
             .px_2()
@@ -1386,6 +1394,79 @@ impl QueryView {
             .child(div().id("query-summary").child(summary))
             .child(div().flex_1())
             .children(elapsed.map(|e| format!("{} ms", group_digits(e.as_millis() as u64))))
+            .when(exportable, |bar| {
+                bar.child(
+                    Button::new("query-export")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Download)
+                        .label(t!("export.results_button"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
+                )
+            })
+    }
+
+    /// The export dialog, for the active result's rows as fetched.
+    fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.results.get(self.active_result) else {
+            return;
+        };
+        let Some(grid) = &result.grid else {
+            return;
+        };
+        let rows = grid.read(cx).delegate();
+        let count = rows.rows().len() as u64;
+        let truncated = matches!(&result.state, StatementState::Done(outcome) if outcome.truncated);
+        let scope = match (truncated, count) {
+            (true, n) => t!("export.scope.truncated", count = group_digits(n)),
+            (false, 1) => t!("export.scope.fetched_one"),
+            (false, n) => t!("export.scope.fetched", count = group_digits(n)),
+        };
+        let columns = rows
+            .columns()
+            .iter()
+            .map(|column| (column.name.clone(), !rows.is_hidden(&column.name)))
+            .collect();
+        let file_name = result
+            .source
+            .as_ref()
+            .map(|table| table.name.clone())
+            .unwrap_or_else(|| t!("query_view.export_name").into_owned());
+        let grid = grid.downgrade();
+        export_dialog::open(
+            export_dialog::Request {
+                title: t!("export.results_title").into(),
+                scope: scope.into(),
+                columns,
+                file_name,
+                on_export: Rc::new(move |options, picked, path, window, cx| {
+                    let Some(grid) = grid.upgrade() else {
+                        return;
+                    };
+                    let rows = grid.read(cx).delegate();
+                    let columns = rows.columns().to_vec();
+                    let data = rows.rows().to_vec();
+                    window
+                        .spawn(cx, async move |cx| {
+                            let written = {
+                                let path = path.clone();
+                                cx.background_spawn(async move {
+                                    export::write_file(&path, options, &columns, picked, &data)
+                                })
+                                .await
+                            };
+                            cx.update(|window, cx| match written {
+                                Ok(rows) => export::notify_done(path, rows, window, cx),
+                                Err(err) => export::notify_failed(err, window, cx),
+                            })
+                            .ok();
+                        })
+                        .detach();
+                }),
+            },
+            window,
+            cx,
+        );
     }
 }
 

@@ -120,16 +120,44 @@ pub fn order_by(kind: DbKind, column: &str, order: SortOrder) -> String {
 /// `SELECT * FROM table [WHERE …] [ORDER BY …] LIMIT … OFFSET …`, the
 /// statement a table page is fetched with.
 pub fn select_sql(kind: DbKind, table: &TableRef, options: &FetchOptions) -> String {
-    let mut sql = format!("SELECT * FROM {}", table.qualified(kind));
-    push_filter(&mut sql, options.filter.as_deref());
-    if let Some(order) = typed(options.order_by.as_deref()) {
-        // On its own line so a trailing `--` comment cannot swallow LIMIT.
-        sql.push_str(&format!(" ORDER BY {order}\n"));
-    }
+    let mut sql = select_all_sql(
+        kind,
+        table,
+        &[],
+        options.filter.as_deref(),
+        options.order_by.as_deref(),
+    );
     sql.push_str(&format!(
         " LIMIT {} OFFSET {}",
         options.limit, options.offset
     ));
+    sql
+}
+
+/// `SELECT columns FROM table [WHERE …] [ORDER BY …]`: every row a table
+/// tab's conditions match, as an export takes them. No `columns` means `*`.
+pub fn select_all_sql(
+    kind: DbKind,
+    table: &TableRef,
+    columns: &[String],
+    filter: Option<&str>,
+    order_by: Option<&str>,
+) -> String {
+    let list = if columns.is_empty() {
+        "*".to_owned()
+    } else {
+        columns
+            .iter()
+            .map(|column| quote(kind, column))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut sql = format!("SELECT {list} FROM {}", table.qualified(kind));
+    push_filter(&mut sql, filter);
+    if let Some(order) = typed(order_by) {
+        // On its own line so a trailing `--` comment cannot swallow LIMIT.
+        sql.push_str(&format!(" ORDER BY {order}\n"));
+    }
     sql
 }
 
@@ -267,6 +295,24 @@ mod tests {
         assert_eq!(
             count_sql(DbKind::Postgres, &users(), Some("x")),
             "SELECT COUNT(*) FROM \"public\".\"users\" WHERE (x\n)"
+        );
+    }
+
+    #[test]
+    fn select_all_names_the_columns_asked_for() {
+        assert_eq!(
+            select_all_sql(DbKind::MySql, &users(), &[], Some("id > 5"), Some("id")),
+            "SELECT * FROM `app`.`users` WHERE (id > 5\n) ORDER BY id\n"
+        );
+        assert_eq!(
+            select_all_sql(
+                DbKind::Postgres,
+                &users(),
+                &["id".into(), "we\"ird".into()],
+                None,
+                None
+            ),
+            "SELECT \"id\", \"we\"\"ird\" FROM \"public\".\"users\""
         );
     }
 }

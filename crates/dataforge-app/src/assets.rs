@@ -31,7 +31,8 @@ gpui_kit::assets::icon_assets!(
         Columns3,
         ListTree,
         Lock,
-        Info
+        Info,
+        Download
     ]
 );
 

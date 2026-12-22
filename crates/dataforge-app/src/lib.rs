@@ -25,6 +25,8 @@ mod catalog;
 mod completion;
 mod connection_dialog;
 pub mod connections;
+mod export;
+mod export_dialog;
 mod history;
 mod inspector;
 pub mod language;

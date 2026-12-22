@@ -1,0 +1,117 @@
+_version: 2
+export:
+  table_button:
+    en: Export Table…
+    zh-TW: 匯出資料表…
+  results_button:
+    en: Export Results…
+    zh-TW: 匯出結果…
+  table_title:
+    en: Export %{table}
+    zh-TW: 匯出 %{table}
+  results_title:
+    en: Export Results
+    zh-TW: 匯出查詢結果
+  scope:
+    table:
+      en: All %{count} rows of the table, not just this page.
+      zh-TW: 整張資料表的 %{count} 列，不只目前這一頁。
+    table_one:
+      en: The table's only row.
+      zh-TW: 整張資料表唯一的 1 列。
+    table_unknown:
+      en: Every row of the table, not just this page.
+      zh-TW: 整張資料表的所有列，不只目前這一頁。
+    filtered:
+      en: All %{count} rows that match the filter, not just this page.
+      zh-TW: 所有符合篩選條件的 %{count} 列，不只目前這一頁。
+    filtered_one:
+      en: The 1 row that matches the filter.
+      zh-TW: 符合篩選條件的 1 列。
+    filtered_unknown:
+      en: Every row that matches the filter, not just this page.
+      zh-TW: 所有符合篩選條件的列，不只目前這一頁。
+    fetched:
+      en: The %{count} rows in the results.
+      zh-TW: 結果中的 %{count} 列。
+    fetched_one:
+      en: The 1 row in the results.
+      zh-TW: 結果中的 1 列。
+    truncated:
+      en: Only the first %{count} rows that were fetched; rows past the row limit aren't included.
+      zh-TW: 只有已取回的前 %{count} 列，超過列數上限的部分不會匯出。
+  format:
+    en: Format
+    zh-TW: 格式
+  separator:
+    en: Separator
+    zh-TW: 分隔符號
+  comma:
+    en: Comma
+    zh-TW: 逗號
+  tab:
+    en: Tab
+    zh-TW: Tab
+  semicolon:
+    en: Semicolon
+    zh-TW: 分號
+  line_end:
+    en: Line Ending
+    zh-TW: 換行
+  line_end_help:
+    en: Most programs read LF. Pick CRLF only for a program that requires it.
+    zh-TW: 大部分程式都讀得懂 LF，只有指定要 CRLF 的程式才需要改。
+  file:
+    en: Options
+    zh-TW: 選項
+  header:
+    en: Column names in the first row
+    zh-TW: 第一列放欄位名稱
+  bom:
+    en: Add a byte order mark (for Excel)
+    zh-TW: 加上 BOM（讓 Excel 正確顯示中文）
+  columns:
+    en: Columns
+    zh-TW: 欄位
+  columns_all:
+    en: All %{count} columns
+    zh-TW: 全部 %{count} 個欄位
+  columns_one:
+    en: The only column
+    zh-TW: 唯一的 1 個欄位
+  columns_some:
+    en: "%{picked} of %{count} columns"
+    zh-TW: "%{picked}／%{count} 個欄位"
+  all_columns:
+    en: All Columns
+    zh-TW: 全部欄位
+  cancel:
+    en: Cancel
+    zh-TW: 取消
+  confirm:
+    en: Export…
+    zh-TW: 匯出…
+  write_failed:
+    en: "Couldn't write the file: %{error}"
+    zh-TW: 無法寫入檔案：%{error}
+  done:
+    en: Exported %{count} rows to %{file}.
+    zh-TW: 已匯出 %{count} 列到 %{file}。
+  done_one:
+    en: Exported 1 row to %{file}.
+    zh-TW: 已匯出 1 列到 %{file}。
+  reveal:
+    en: Show in Folder
+    zh-TW: 在資料夾中顯示
+  failed:
+    en: Export failed
+    zh-TW: 匯出失敗
+  exporting:
+    en: Exporting…
+    zh-TW: 匯出中…
+  stop:
+    en: Stop
+    zh-TW: 停止
+  stopped:
+    en: Export stopped.
+    zh-TW: 已停止匯出。

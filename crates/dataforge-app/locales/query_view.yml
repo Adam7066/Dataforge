@@ -1,5 +1,8 @@
 _version: 2
 query_view:
+  export_name:
+    en: query-result
+    zh-TW: 查詢結果
   placeholder:
     en: "Enter SQL. ⌘↩ runs the statement at the cursor, ⇧⌘↩ runs all"
     zh-TW: "輸入 SQL，⌘↩ 執行游標所在語句，⇧⌘↩ 執行全部"
