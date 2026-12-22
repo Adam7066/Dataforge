@@ -1,0 +1,48 @@
+# Builds the pacman package attached to each GitHub release, from the
+# v$pkgver tag of this checkout. To release: bump pkgver, create the tag,
+# then run `makepkg` here and upload dataforge-<ver>-<rel>-<arch>.pkg.tar.zst.
+# Users install it with `sudo pacman -U <release asset URL>`.
+
+pkgname=dataforge
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Fast, native database client for MySQL, MariaDB, PostgreSQL and SQLite'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Adam7066/Dataforge'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'fontconfig' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'vulkan-driver')
+makedepends=('cargo' 'git')
+optdepends=('org.freedesktop.secrets: remember connection passwords (GNOME Keyring, KWallet, ...)')
+# Replaces the dataforge-git package this PKGBUILD used to build.
+conflicts=('dataforge-git')
+replaces=('dataforge-git')
+# makepkg's LTO compiles the bundled SQLite into GCC LTO bitcode, which
+# rust-lld cannot read, so linking fails with undefined sqlite3_* symbols.
+# No debug split package: only the main package is published.
+options=('!lto' '!debug')
+source=("$pkgname::git+file://${startdir%/packaging/arch}#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  # rust-toolchain.toml pins the compiler; rustup installs it if missing.
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p dataforge-app
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/dataforge "$pkgdir/usr/bin/dataforge"
+  install -Dm644 packaging/linux/dataforge.desktop \
+    "$pkgdir/usr/share/applications/dataforge.desktop"
+  install -Dm644 packaging/icons/dataforge.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/dataforge.svg"
+  install -Dm644 packaging/icons/dataforge.png \
+    "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/dataforge.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

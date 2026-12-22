@@ -7,7 +7,9 @@
 #     share/icons/hicolor/{256x256,512x512}/apps/dataforge.png
 #     install.sh      # copies the tree into ~/.local (or PREFIX)
 #
-# Run on Linux. Runtime needs: a Wayland session (no X11), Vulkan driver, libxkbcommon,
+# Run on Linux. The binary needs at least the glibc of the build machine, so
+# release builds go through scripts/package-linux-docker.sh (Ubuntu 22.04).
+# Runtime needs: a Wayland session (no X11), Vulkan driver, libxkbcommon,
 # fontconfig, and a Secret Service (gnome-keyring / KWallet) for saved
 # passwords.
 set -euo pipefail
@@ -18,6 +20,7 @@ cd "$root"
 version="$(cargo metadata --no-deps --format-version 1 \
   | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="dataforge-app"))')"
 arch="$(uname -m)"
+target_dir="${CARGO_TARGET_DIR:-target}"
 
 cargo build --release -p dataforge-app --locked
 
@@ -27,7 +30,7 @@ stage="$out/$name"
 rm -rf "$stage"
 mkdir -p "$stage/bin" "$stage/share/applications"
 
-install -m 755 target/release/dataforge "$stage/bin/dataforge"
+install -m 755 "$target_dir/release/dataforge" "$stage/bin/dataforge"
 install -m 644 packaging/linux/dataforge.desktop "$stage/share/applications/dataforge.desktop"
 for size in 256 512; do
   dir="$stage/share/icons/hicolor/${size}x${size}/apps"

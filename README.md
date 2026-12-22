@@ -19,6 +19,25 @@
 - 儲存常用查詢、保留查詢歷史，快速搜尋資料表與查詢
 - 以樹狀圖檢視查詢計畫（EXPLAIN）：各步驟的列數、成本或實際耗時與佔比，並標出全表掃描、列數估計偏差等常見問題
 
+## 安裝
+
+到 [Releases](https://github.com/Adam7066/Dataforge/releases) 下載對應平台的檔案。Linux 只支援 Wayland 桌面，需要 Vulkan 驅動程式；要記住連線密碼的話，需要 GNOME Keyring 或 KWallet（GNOME、KDE 通常已內建）。
+
+### Arch Linux
+
+```sh
+sudo pacman -U https://github.com/Adam7066/Dataforge/releases/download/v0.1.0/dataforge-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+如果 pacman 請你選 Vulkan 驅動：Intel 選 `vulkan-intel`、AMD 選 `vulkan-radeon`、NVIDIA 選 `nvidia-utils`。更新時對新版本的檔案執行同一行指令；移除用 `sudo pacman -R dataforge`。
+
+### 其他 Linux 發行版
+
+```sh
+tar xzf dataforge-0.1.0-linux-x86_64.tar.gz
+./dataforge-0.1.0/install.sh   # 安裝到 ~/.local
+```
+
 ## 從原始碼建置
 
 需要 [Rust](https://rustup.rs/)。專案用 `rust-toolchain.toml` 鎖定版本，rustup 會自動安裝對應的工具鏈。
@@ -48,7 +67,9 @@ cargo run -p dataforge-app --release
 - **macOS** 產生 `Dataforge.app` 與 zip
   - `scripts/package-macos.sh`
 - **Linux** 產生含安裝腳本的 tar.gz
-  - `scripts/package-linux.sh`
+  - `scripts/package-linux.sh`（執行檔需要建置機器的 glibc 版本，發布用的版本請改用 `scripts/package-linux-docker.sh`，在 Ubuntu 22.04 容器裡建置，需要 Docker）
+- **Arch Linux** 產生 pacman 套件，從目前版本的 git tag 建置
+  - `cd packaging/arch && makepkg`（加上 `-si` 會直接安裝）
 - **Windows** 產生含 `Dataforge.exe` 的 zip
   - `powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1`
 
