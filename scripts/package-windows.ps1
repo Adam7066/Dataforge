@@ -2,7 +2,6 @@
 #
 #   Dataforge-<version>\
 #     Dataforge.exe     # icon embedded by crates/dataforge-app/build.rs
-#     LICENSE           # when the repository has one
 #
 # Run on Windows from the repository root:
 #
@@ -31,7 +30,6 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 Copy-Item "target\release\dataforge.exe" (Join-Path $stage "Dataforge.exe")
-if (Test-Path "LICENSE") { Copy-Item "LICENSE" $stage }
 
 $zip = Join-Path $out "$name-windows-$arch.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
