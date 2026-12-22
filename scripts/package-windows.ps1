@@ -18,6 +18,9 @@ $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
 $version = ($metadata.packages | Where-Object { $_.name -eq "dataforge-app" }).version
 $arch = $env:PROCESSOR_ARCHITECTURE.ToLower()
 
+# Link the MSVC runtime into the exe, so it starts on machines without the
+# Visual C++ Redistributable (VCRUNTIME140.dll).
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
 cargo build --release -p dataforge-app --locked
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
