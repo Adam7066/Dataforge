@@ -23,6 +23,22 @@
 
 到 [Releases](https://github.com/Adam7066/Dataforge/releases) 下載對應平台的檔案。Linux 只支援 Wayland 桌面，需要 Vulkan 驅動程式；要記住連線密碼的話，需要 GNOME Keyring 或 KWallet（GNOME、KDE 通常已內建）。
 
+### macOS
+
+需要 macOS 11 以上與 Apple Silicon。解壓縮 `dataforge-0.1.0-macos-arm64.zip`，把 `Dataforge.app` 拖到「應用程式」資料夾。
+
+目前沒有 Apple 開發者簽章，首次開啟會被系統擋下：先開啟一次並關閉警告，再到「系統設定 → 隱私權與安全性」按「強制打開」。也可以在終端機移除下載檔案的隔離標記，之後就能直接開啟：
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Dataforge.app
+```
+
+### Windows
+
+需要 64 位元（x64）Windows。解壓縮 `dataforge-0.1.0-windows-amd64.zip`，執行裡面的 `Dataforge.exe`，不需要安裝。
+
+目前沒有數位簽章，首次開啟時如果出現 SmartScreen 警告，按「其他資訊 → 仍要執行」。
+
 ### Arch Linux
 
 ```sh
