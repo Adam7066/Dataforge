@@ -44,7 +44,7 @@ rm -rf "$(dirname "$iconset")"
 # Ad-hoc signature so the bundle is consistent; not a Developer ID.
 codesign --force --sign - "$app" >/dev/null 2>&1 || true
 
-zip_name="Dataforge-$version-macos-$(uname -m).zip"
+zip_name="dataforge-$version-macos-$(uname -m).zip"
 rm -f "$out/$zip_name"
 (cd "$out" && ditto -c -k --keepParent Dataforge.app "$zip_name")
 

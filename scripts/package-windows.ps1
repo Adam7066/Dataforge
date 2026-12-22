@@ -1,4 +1,4 @@
-# Build target\package\Dataforge-<version>-windows-<arch>.zip:
+# Build target\package\dataforge-<version>-windows-<arch>.zip:
 #
 #   Dataforge-<version>\
 #     Dataforge.exe     # icon embedded by crates/dataforge-app/build.rs
@@ -31,7 +31,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 
 Copy-Item "target\release\dataforge.exe" (Join-Path $stage "Dataforge.exe")
 
-$zip = Join-Path $out "$name-windows-$arch.zip"
+$zip = Join-Path $out "dataforge-$version-windows-$arch.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $stage -DestinationPath $zip
 Write-Output $zip
