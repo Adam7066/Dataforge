@@ -49,3 +49,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 rust-i18n = "4.2"
 # The system's preferred languages, for the language that follows the system.
 sys-locale = "0.3"
+
+# The build that ships: smaller and faster at the cost of a slower build.
+# Symbols stay in, so a panic's backtrace in the log names the functions.
+[profile.release]
+lto = "thin"
+codegen-units = 1
